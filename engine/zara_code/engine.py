@@ -117,8 +117,7 @@ class Engine:
             return {"text": "", "status": "empty"}
         if self.rhea is None or self.gateway is None:
             await self.session_start({})
-        _notify("stream.status", {"state": "working",
-                                  "text": f"Rhea is on it ({self.model})…"})
+        _notify("stream.status", {"state": "working", "text": "thinking…"})
         # Live step stream: the coding agent calls this for every action it
         # takes ("reading X…", "edited Y", "ran pytest"). Forward each as a
         # stream.step notification so the TUI can show Rhea working in realtime.

@@ -108,7 +108,7 @@ export function App({ model, cwd }) {
     add('user', msg);
     setSteps([]);
     setBusy(true);
-    setStatus('Rhea is working…');
+    setStatus('thinking…');
     try {
       const r = await engineRef.current.send(msg);
       add('rhea', r.text || '(no output)', { status: r.status, edited: r.edited || [] });
@@ -125,13 +125,13 @@ export function App({ model, cwd }) {
 
       ${busy ? html`
         <${Box} flexDirection="column" marginTop=${1}>
-          <${Box}>
-            <${Text} color=${AMBER}><${Spinner} type="dots" /> </>
-            <${Text} color=${DIM}>${status}</>
-          <//>
-          ${steps.slice(-8).map((s, i) => html`
+          ${steps.slice(0, -1).slice(-6).map((s, i) => html`
             <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
           `)}
+          <${Box}>
+            <${Text} color=${AMBER}><${Spinner} type="dots" /> </>
+            <${Text}>${steps.length ? steps[steps.length - 1] : status}</>
+          <//>
         <//>
       ` : html`
         <${Box} flexDirection="column" marginTop=${1}>
