@@ -63,6 +63,7 @@ export function App({ model, cwd }) {
   const [input, setInput] = useState('');
   const [status, setStatus] = useState('starting engine…');
   const [busy, setBusy] = useState(true);
+  const [steps, setSteps] = useState([]);   // live "Rhea is working" stream
   const [session, setSession] = useState(null);
   const engineRef = useRef(null);
 
@@ -73,6 +74,7 @@ export function App({ model, cwd }) {
     engineRef.current = engine;
     engine.on('notify', (method, params) => {
       if (method === 'stream.status') setStatus(params.text || 'working…');
+      if (method === 'stream.step') setSteps((s) => [...s, params.text || '']);
       if (method === 'stream.error') add('error', params.message || 'error');
     });
     engine.start()
@@ -104,6 +106,7 @@ export function App({ model, cwd }) {
     setInput('');
     if (msg.startsWith('/')) { handleSlash(msg); return; }
     add('user', msg);
+    setSteps([]);
     setBusy(true);
     setStatus('Rhea is working…');
     try {
@@ -111,7 +114,7 @@ export function App({ model, cwd }) {
       add('rhea', r.text || '(no output)', { status: r.status, edited: r.edited || [] });
     } catch (e) {
       add('error', e.message);
-    } finally { setBusy(false); setStatus(''); }
+    } finally { setBusy(false); setStatus(''); setSteps([]); }
   };
 
   return html`
@@ -121,9 +124,14 @@ export function App({ model, cwd }) {
       ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
 
       ${busy ? html`
-        <${Box} marginTop=${1}>
-          <${Text} color=${AMBER}><${Spinner} type="dots" /> </>
-          <${Text} color=${DIM}>${status}</>
+        <${Box} flexDirection="column" marginTop=${1}>
+          <${Box}>
+            <${Text} color=${AMBER}><${Spinner} type="dots" /> </>
+            <${Text} color=${DIM}>${status}</>
+          <//>
+          ${steps.slice(-8).map((s, i) => html`
+            <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
+          `)}
         <//>
       ` : html`
         <${Box} flexDirection="column" marginTop=${1}>

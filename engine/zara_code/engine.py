@@ -119,8 +119,15 @@ class Engine:
             await self.session_start({})
         _notify("stream.status", {"state": "working",
                                   "text": f"Rhea is on it ({self.model})…"})
+        # Live step stream: the coding agent calls this for every action it
+        # takes ("reading X…", "edited Y", "ran pytest"). Forward each as a
+        # stream.step notification so the TUI can show Rhea working in realtime.
+        def _on_progress(step: str) -> None:
+            _notify("stream.step", {"text": str(step)})
         result = await self.rhea.run_task(
-            message, context={"gateway": self.gateway}, chat_id=0)
+            message,
+            context={"gateway": self.gateway, "on_progress": _on_progress},
+            chat_id=0)
         text = (getattr(result, "output", None) or "").strip()
         files = list(getattr(result, "files", None) or [])
         status = getattr(result, "status", "success")
