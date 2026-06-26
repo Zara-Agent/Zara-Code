@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# zara-code launcher — opens the Ink TUI in the CURRENT directory (so Rhea edits
+# THIS project). The TUI spawns the Python engine over stdio JSON-RPC.
+#   cd ~/my-project && ~/zara-code/zara-code [--model <ollama-tag>]
+HERE="$(cd "$(dirname "$0")" && pwd)"
+exec node "$HERE/tui/src/index.js" --cwd "$PWD" "$@"

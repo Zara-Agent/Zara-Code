@@ -1,0 +1,70 @@
+// engine.js — JSON-RPC 2.0 client over stdio for the zara-code Python engine.
+// Spawns `python3 -m zara_code.engine`, frames line-delimited JSON, routes
+// responses by id and notifications by method. No deps; pure Node.
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ENGINE_DIR = path.resolve(__dirname, '..', '..', 'engine'); // ~/zara-code/engine
+const ZARA_REPO = process.env.ZARA_REPO || path.join(os.homedir(), 'Desktop', 'Zara');
+
+export class Engine extends EventEmitter {
+  constructor({ cwd = process.cwd(), model } = {}) {
+    super();
+    this.cwd = cwd;
+    this.model = model;
+    this._id = 0;
+    this._pending = new Map();
+    this._buf = '';
+
+    const env = {
+      ...process.env,
+      PYTHONPATH: [ENGINE_DIR, ZARA_REPO, process.env.PYTHONPATH || ''].join(path.delimiter),
+      ZARA_REPO,
+      AGENT_DATA_DIR: process.env.AGENT_DATA_DIR || path.join(os.homedir(), '.zara-code', 'agent_data'),
+    };
+    this.proc = spawn('python3', ['-m', 'zara_code.engine'], { cwd, env });
+
+    this.proc.stdout.on('data', (chunk) => this._onData(chunk));
+    this.proc.stderr.on('data', (d) => this.emit('log', d.toString()));
+    this.proc.on('exit', (code) => this.emit('exit', code));
+  }
+
+  _onData(chunk) {
+    this._buf += chunk.toString();
+    let nl;
+    while ((nl = this._buf.indexOf('\n')) >= 0) {
+      const line = this._buf.slice(0, nl).trim();
+      this._buf = this._buf.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.id !== undefined && this._pending.has(msg.id)) {
+        const { resolve, reject } = this._pending.get(msg.id);
+        this._pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        this.emit('notify', msg.method, msg.params || {});
+      }
+    }
+  }
+
+  _call(method, params) {
+    const id = ++this._id;
+    return new Promise((resolve, reject) => {
+      this._pending.set(id, { resolve, reject });
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+
+  start() { return this._call('session.start', { model: this.model, cwd: this.cwd }); }
+  send(message) { return this._call('chat.send', { message }); }
+  async shutdown() {
+    try { await this._call('shutdown', {}); } catch { /* ignore */ }
+    try { this.proc.kill(); } catch { /* ignore */ }
+  }
+}
