@@ -19,7 +19,10 @@ export class Engine extends EventEmitter {
     this._id = 0;
     this._pending = new Map();
     this._buf = '';
+    this._spawn();
+  }
 
+  _spawn() {
     const env = {
       ...process.env,
       PYTHONPATH: [ENGINE_DIR, ZARA_REPO, process.env.PYTHONPATH || ''].join(path.delimiter),
@@ -27,7 +30,8 @@ export class Engine extends EventEmitter {
       AGENT_DATA_DIR: process.env.AGENT_DATA_DIR || path.join(os.homedir(), '.zara-code', 'agent_data'),
     };
     const python = process.env.ZARA_PYTHON || 'python3';
-    this.proc = spawn(python, ['-m', 'zara_code.engine'], { cwd, env });
+    this._buf = '';
+    this.proc = spawn(python, ['-m', 'zara_code.engine'], { cwd: this.cwd, env });
 
     this.proc.stdout.on('data', (chunk) => this._onData(chunk));
     this.proc.stderr.on('data', (d) => this.emit('log', d.toString()));
@@ -39,6 +43,16 @@ export class Engine extends EventEmitter {
       for (const { reject } of this._pending.values()) reject(err);
       this._pending.clear();
     });
+  }
+
+  // Abandon the in-flight turn. The Python turn can't be cancelled mid-await,
+  // so reject pending calls and respawn a fresh engine process; the caller
+  // re-establishes the session with start(). Honest "esc to interrupt".
+  interrupt() {
+    for (const { reject } of this._pending.values()) reject(new Error('interrupted'));
+    this._pending.clear();
+    try { this.proc.removeAllListeners(); this.proc.kill('SIGKILL'); } catch { /* ignore */ }
+    this._spawn();
   }
 
   _onData(chunk) {

@@ -21,6 +21,23 @@ const ERR = 'red';
 
 const short = (p) => p.replace(os.homedir(), '~');
 
+// Whimsical status verbs (à la Claude Code's "Crunching…"). Rotated at random
+// while Rhea works so the wait has some personality — the real tool steps still
+// scroll above. Two pools: present-tense for the live line, past for the
+// "Crunched for 36s" completion footer.
+const WORKING_VERBS = [
+  'Crunching', 'Cogitating', 'Pondering', 'Noodling', 'Wrangling', 'Conjuring',
+  'Percolating', 'Tinkering', 'Brewing', 'Finagling', 'Marinating', 'Summoning',
+  'Hatching', 'Untangling', 'Sculpting', 'Whittling', 'Scheming', 'Spelunking',
+  'Churning', 'Concocting', 'Simmering', 'Architecting', 'Hammering', 'Vibing',
+];
+const DONE_VERBS = [
+  'Crunched', 'Cooked', 'Brewed', 'Wrangled', 'Conjured', 'Untangled', 'Sculpted',
+  'Hatched', 'Concocted', 'Whittled', 'Churned', 'Noodled', 'Pondered', 'Tinkered',
+  'Simmered', 'Hammered',
+];
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
 function Banner({ session, model, cwd }) {
   return html`
     <${Box} flexDirection="column" marginBottom=${1}>
@@ -53,6 +70,9 @@ export function Message({ m }) {
       ${m.edited && m.edited.length ? html`
         <${Text} color=${OK}>  ⎿ ${m.edited.length} file${m.edited.length > 1 ? 's' : ''} edited · ${m.edited.join(', ')}${m.status && m.status !== 'success' ? `  (${m.status})` : ''}</>
       ` : null}
+      ${m.secs != null ? html`
+        <${Text} color=${DIM}>  ✻ ${m.doneVerb} for ${m.secs}s</>
+      ` : null}
     <//>
   `;
 }
@@ -65,7 +85,10 @@ export function App({ model, cwd }) {
   const [busy, setBusy] = useState(true);
   const [steps, setSteps] = useState([]);   // live "Rhea is working" stream
   const [session, setSession] = useState(null);
+  const [elapsed, setElapsed] = useState(0);   // seconds on the current task
+  const [verb, setVerb] = useState(WORKING_VERBS[0]);
   const engineRef = useRef(null);
+  const startRef = useRef(0);
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
 
@@ -86,7 +109,31 @@ export function App({ model, cwd }) {
 
   useInput((inp, key) => {
     if (key.ctrl && inp === 'c') { engineRef.current?.shutdown(); exit(); }
+    // esc while Rhea is working = interrupt: abandon the turn, reset the engine.
+    if (key.escape && busy && session) {
+      const e = engineRef.current;
+      e?.interrupt();
+      e?.start().then(setSession).catch(() => {});
+      setBusy(false); setSteps([]); setStatus('');
+      add('sys', `interrupted after ${elapsed}s — engine reset`);
+    }
   });
+
+  // While Rhea works on a task, tick the elapsed-seconds counter and rotate
+  // the whimsical verb every ~4s. Only runs once the engine is up (session set)
+  // — not during startup. The Spinner glyph self-animates separately.
+  useEffect(() => {
+    if (!busy || !session) return;
+    startRef.current = Date.now();
+    setElapsed(0);
+    setVerb(pick(WORKING_VERBS));
+    const id = setInterval(() => {
+      const s = Math.floor((Date.now() - startRef.current) / 1000);
+      setElapsed(s);
+      if (s > 0 && s % 4 === 0) setVerb(pick(WORKING_VERBS));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [busy, session]);
 
   const handleSlash = (cmd) => {
     const [name, ...rest] = cmd.slice(1).split(' ');
@@ -111,9 +158,11 @@ export function App({ model, cwd }) {
     setStatus('thinking…');
     try {
       const r = await engineRef.current.send(msg);
-      add('rhea', r.text || '(no output)', { status: r.status, edited: r.edited || [] });
+      const secs = Math.floor((Date.now() - startRef.current) / 1000);
+      add('rhea', r.text || '(no output)',
+        { status: r.status, edited: r.edited || [], secs, doneVerb: pick(DONE_VERBS) });
     } catch (e) {
-      add('error', e.message);
+      if (e.message !== 'interrupted') add('error', e.message);  // esc handles its own UI
     } finally { setBusy(false); setStatus(''); setSteps([]); }
   };
 
@@ -125,12 +174,15 @@ export function App({ model, cwd }) {
 
       ${busy ? html`
         <${Box} flexDirection="column" marginTop=${1}>
-          ${steps.slice(0, -1).slice(-6).map((s, i) => html`
+          ${steps.slice(-6).map((s, i) => html`
             <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
           `)}
           <${Box}>
-            <${Text} color=${AMBER}><${Spinner} type="dots" /> </>
-            <${Text}>${steps.length ? steps[steps.length - 1] : status}</>
+            <${Text} color=${AMBER}><${Spinner} type="star" /> </>
+            ${session ? html`
+              <${Text} color=${AMBER}>${verb}… </>
+              <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
+            ` : html`<${Text} color=${DIM}>${status}</>`}
           <//>
         <//>
       ` : html`
