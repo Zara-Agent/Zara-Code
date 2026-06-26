@@ -14,7 +14,7 @@ const html = htm.bind(React.createElement);
 
 // ── palette (terminal "tokens") ──────────────────────────────────────────────
 const AMBER = 'whiteBright';   // accent — bright white (ANSI, renders everywhere)
-const DIM = 'gray';
+const DIM = '#9aa0b4';         // secondary text — light muted gray (readable, not dark)
 const USER = 'cyan';
 const OK = 'green';
 const ERR = 'red';
