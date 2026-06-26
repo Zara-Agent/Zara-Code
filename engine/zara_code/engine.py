@@ -116,6 +116,16 @@ class Engine:
         return {"session_id": self.session_id, "model": self.model,
                 "agent": "Rhea", "cwd": self.cwd}
 
+    def set_model(self, params: dict) -> dict:
+        """Switch the coder model mid-session (TUI /model). Takes effect on the
+        next task — run_task reads the model from context each turn, so no
+        rebuild needed."""
+        m = (params.get("model") or "").strip()
+        if m:
+            self.model = m
+            os.environ["CODING_MODEL"] = m
+        return {"model": self.model}
+
     async def chat_send(self, params: dict) -> dict:
         message = (params.get("message") or "").strip()
         if not message:
@@ -130,7 +140,8 @@ class Engine:
             _notify("stream.step", {"text": str(step)})
         result = await self.rhea.run_task(
             message,
-            context={"gateway": self.gateway, "on_progress": _on_progress},
+            context={"gateway": self.gateway, "on_progress": _on_progress,
+                     "model": self.model},
             chat_id=0)
         text = (getattr(result, "output", None) or "").strip()
         files = list(getattr(result, "files", None) or [])
@@ -148,6 +159,8 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, await engine.session_start(params))
         elif method == "chat.send":
             _result(req_id, await engine.chat_send(params))
+        elif method == "session.set_model":
+            _result(req_id, engine.set_model(params))
         elif method == "ping":
             _result(req_id, {"pong": True})
         elif method == "shutdown":

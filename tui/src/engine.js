@@ -85,6 +85,7 @@ export class Engine extends EventEmitter {
 
   start() { return this._call('session.start', { model: this.model, cwd: this.cwd }); }
   send(message) { return this._call('chat.send', { message }); }
+  async setModel(tag) { const r = await this._call('session.set_model', { model: tag }); this.model = r.model; return r; }
   async shutdown() {
     try { await this._call('shutdown', {}); } catch { /* ignore */ }
     try { this.proc.kill(); } catch { /* ignore */ }

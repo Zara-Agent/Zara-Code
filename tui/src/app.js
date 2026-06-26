@@ -139,8 +139,17 @@ export function App({ model, cwd }) {
     const [name, ...rest] = cmd.slice(1).split(' ');
     if (name === 'quit' || name === 'exit' || name === 'q') { engineRef.current?.shutdown(); exit(); return true; }
     if (name === 'clear') { setMessages([]); return true; }
+    if (name === 'model') {
+      const tag = rest.join(' ').trim();
+      if (!tag) { add('sys', `model: ${session ? session.model : '?'}  ·  usage: /model <tag> (e.g. kimi-k2.5:cloud, qwen2.5-coder:latest)`); return true; }
+      add('sys', `switching model → ${tag}…`);
+      engineRef.current?.setModel(tag)
+        .then((r) => { setSession((s) => ({ ...s, model: r.model })); add('sys', `model is now ${r.model} (applies to your next task)`); })
+        .catch((e) => add('error', `model switch failed: ${e.message}`));
+      return true;
+    }
     if (name === 'help') {
-      add('sys', 'commands:  /clear  ·  /quit  ·  (relaunch with --model <tag> to switch coder)');
+      add('sys', 'commands:  /model <tag>  ·  /clear  ·  /quit  ·  (esc interrupts a running task)');
       return true;
     }
     add('error', `unknown command: /${name}`);
