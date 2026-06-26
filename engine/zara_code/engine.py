@@ -44,6 +44,11 @@ os.environ.setdefault("AGENT_DATA_DIR", os.path.expanduser("~/.zara-code/agent_d
 # prompt-only makes the same model emit a clean ```json fence the parser
 # handles. This is the engine's own process, so it never touches the orb.
 os.environ.setdefault("OLLAMA_NATIVE_TOOLS", "0")
+# Let Rhea install packages she needs (e.g. pytest) via run_command's
+# `pip install …`. safe_exec adds --user --break-system-packages on PEP-668
+# systems so it stays isolated in ~/.local. zara-code edits real projects, so
+# this is expected; the orb (separate process) keeps installs OFF by default.
+os.environ.setdefault("ZARA_EXEC_ALLOW_INSTALL", "1")
 # Default coder model: qwen2.5-coder converges Rhea's verify loop cleanly.
 # prism-coder:2b is faster but over-loops on the multi-step coding loop.
 # Override with ZARA_CODE_MODEL (or per-session via session.start {model}).
