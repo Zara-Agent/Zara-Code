@@ -35,10 +35,18 @@ if os.path.isdir(ZARA_REPO) and ZARA_REPO not in sys.path:
 # coding model — Rhea reads CODING_MODEL from core.config, so set it here to a
 # local coder. Override with ZARA_CODE_MODEL.
 os.environ.setdefault("AGENT_DATA_DIR", os.path.expanduser("~/.zara-code/agent_data"))
-# Default coder model: qwen2.5-coder converges Rhea's verify loop cleanly and
-# supports native tool-calling. prism-coder:2b is faster but over-loops on the
-# multi-step coding loop; deepseek-coder:6.7b may lack native tools. Override
-# with ZARA_CODE_MODEL (or per-session via session.start {model}).
+# Prompt-based tool calls only (no native Ollama `tools`). Small coder models
+# like qwen2.5-coder DON'T reliably trigger Ollama's native tool-call parsing —
+# they emit the call as plain JSON in `content` (tool_calls=null). Worse, when
+# native tool specs AND the Hermes prompt are both present the formats conflict
+# and the model emits malformed JSON (extra braces) + a hallucinated
+# <tool_response>, so the parser fires NOTHING and no edits happen. Hermes-
+# prompt-only makes the same model emit a clean ```json fence the parser
+# handles. This is the engine's own process, so it never touches the orb.
+os.environ.setdefault("OLLAMA_NATIVE_TOOLS", "0")
+# Default coder model: qwen2.5-coder converges Rhea's verify loop cleanly.
+# prism-coder:2b is faster but over-loops on the multi-step coding loop.
+# Override with ZARA_CODE_MODEL (or per-session via session.start {model}).
 _CODE_MODEL = os.environ.get("ZARA_CODE_MODEL", "qwen2.5-coder:latest")
 os.environ["CODING_MODEL"] = _CODE_MODEL
 
