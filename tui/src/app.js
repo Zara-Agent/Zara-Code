@@ -1,7 +1,7 @@
 // app.js — the zara-code Ink TUI. Claude-Code / opencode-style layout:
 //   banner · message history (› you / ⏺ Rhea / ⎿ results) · rounded input · footer.
-// Signature accent = the Zara orb's amber (#FFB454). Drives the Python engine
-// (Rhea) over stdio JSON-RPC. Buildless via htm — no transpile step.
+// Accent = bright white (ANSI whiteBright — renders consistently on any term).
+// Drives the Python engine (Rhea) over stdio JSON-RPC. Buildless via htm.
 import React, { useState, useEffect, useRef } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import TextInput from 'ink-text-input';
@@ -13,7 +13,7 @@ import { Engine } from './engine.js';
 const html = htm.bind(React.createElement);
 
 // ── palette (terminal "tokens") ──────────────────────────────────────────────
-const AMBER = '#FFB454';   // signature accent (Zara orb idle)
+const AMBER = 'whiteBright';   // accent — bright white (ANSI, renders everywhere)
 const DIM = 'gray';
 const USER = 'cyan';
 const OK = 'green';
