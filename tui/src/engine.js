@@ -26,11 +26,19 @@ export class Engine extends EventEmitter {
       ZARA_REPO,
       AGENT_DATA_DIR: process.env.AGENT_DATA_DIR || path.join(os.homedir(), '.zara-code', 'agent_data'),
     };
-    this.proc = spawn('python3', ['-m', 'zara_code.engine'], { cwd, env });
+    const python = process.env.ZARA_PYTHON || 'python3';
+    this.proc = spawn(python, ['-m', 'zara_code.engine'], { cwd, env });
 
     this.proc.stdout.on('data', (chunk) => this._onData(chunk));
     this.proc.stderr.on('data', (d) => this.emit('log', d.toString()));
     this.proc.on('exit', (code) => this.emit('exit', code));
+    // If python3 can't be spawned (not on PATH, etc.) the child emits 'error';
+    // unhandled it would crash the whole TUI. Reject pending calls instead.
+    this.proc.on('error', (err) => {
+      this.emit('log', `[spawn error] ${err.message}\n`);
+      for (const { reject } of this._pending.values()) reject(err);
+      this._pending.clear();
+    });
   }
 
   _onData(chunk) {
