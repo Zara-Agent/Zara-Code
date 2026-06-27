@@ -3,7 +3,7 @@
 // Accent = bright white (ANSI whiteBright — renders consistently on any term).
 // Drives the Python engine (Rhea) over stdio JSON-RPC. Buildless via htm.
 import React, { useState, useEffect, useRef } from 'react';
-import { Box, Text, useApp, useInput, useStdout } from 'ink';
+import { Box, Text, useApp, useInput } from 'ink';
 import TextInput from 'ink-text-input';
 import Spinner from 'ink-spinner';
 import os from 'node:os';
@@ -67,35 +67,6 @@ const diffStats = (preview) => {
 // Show the last 2 path segments (dir/file) — enough to disambiguate, fits the
 // narrow sidebar column.
 const tail2 = (p) => short(p).split('/').slice(-2).join('/');
-
-// ── full-screen viewport math ────────────────────────────────────────────────
-// In the alt-screen layout the message area is a FIXED-height region, so we
-// render only the tail that fits. Ink's overflow="hidden" doesn't produce a
-// clean contiguous tail (it samples rows), so we measure + slice ourselves.
-const wrapRows = (text, w) =>
-  String(text).split('\n')
-    .reduce((a, l) => a + Math.max(1, Math.ceil(l.length / Math.max(1, w))), 0);
-export function msgRows(m, w) {
-  if (m.role === 'rhea') {
-    let r = 2;                          // marginY (top + bottom)
-    r += wrapRows(m.text || '', w);     // ⏺ body (wrapped)
-    if (m.edited && m.edited.length) r += 1;
-    if (m.secs != null) r += 1;
-    return r;
-  }
-  return Math.max(1, wrapRows(m.text || '', w));   // user/sys/error: one wrapped line
-}
-// Pick the most-recent messages whose total height fits `avail` rows (kept in
-// chronological order). Always keeps at least the last message.
-export function tailToFit(msgs, avail, w) {
-  const out = []; let used = 0;
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const h = msgRows(msgs[i], w);
-    if (used + h > avail && out.length) break;
-    out.unshift(msgs[i]); used += h;
-  }
-  return out;
-}
 
 export function Banner({ session, model, cwd }) {
   return html`
@@ -206,7 +177,6 @@ export function Sidebar({ files, stats, height, maxItems = 12, todos = [] }) {
           <//>`;
       })}
       ${hidden > 0 ? html`<${Text} color=${DIM}>… +${hidden} more</>` : null}
-      <${Box} flexGrow=${1} />
     <//>
   `;
 }
@@ -251,17 +221,6 @@ export function App({ model, cwd }) {
   const [todos, setTodos] = useState([]);          // live task checklist (TodoWrite)
   const engineRef = useRef(null);
   const startRef = useRef(0);
-
-  // Terminal size drives the fixed full-screen layout. Re-measure on resize.
-  const { stdout } = useStdout();
-  const [dims, setDims] = useState({
-    cols: (stdout && stdout.columns) || 80, rows: (stdout && stdout.rows) || 24 });
-  useEffect(() => {
-    if (!stdout) return;
-    const onResize = () => setDims({ cols: stdout.columns || 80, rows: stdout.rows || 24 });
-    stdout.on('resize', onResize);
-    return () => stdout.off('resize', onResize);
-  }, [stdout]);
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
 
@@ -423,58 +382,43 @@ export function App({ model, cwd }) {
     runTask(msg, mode === 'plan');
   };
 
-  // ── fixed full-screen layout ────────────────────────────────────────────────
-  // Fill the whole terminal: banner (top) · body row [ message viewport |
-  // full-height Modified-Files rail ] · input · status bar. Heights are fixed so
-  // nothing pushes the alt-screen into scrolling; the message area renders only
-  // the tail that fits (Ink won't reliably clip an overflowing viewport).
-  const BANNER_H = 2, INPUT_H = 3, STATUS_H = 1, SIDEBAR_W = 34;
-  const bodyH = Math.max(3, dims.rows - BANNER_H - INPUT_H - STATUS_H);
-  const leftW = Math.max(20, dims.cols - SIDEBAR_W - 5);   // sidebar + margins + padding
-  const liveH = busy ? Math.min(6, steps.length) + 1 : 0;
-  const tail = tailToFit(messages, Math.max(1, bodyH - liveH), leftW);
-
-  const liveRegion = html`
-    <${Box} flexDirection="column">
-      ${steps.slice(-6).map((s, i) => html`
-        <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
-      `)}
-      <${Box}>
-        <${Text} color=${AMBER}><${Spinner} type="star" /> </>
-        ${session ? html`
-          <${Text} color=${AMBER}>${verb}… </>
-          <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
-        ` : html`<${Text} color=${DIM}>${status}</>`}
-      <//>
-    <//>
-  `;
-
+  // ── scrolling layout (normal terminal, no alt-screen) ───────────────────────
+  // Banner · message history · (confirm | live steps) · input+sidebar row ·
+  // status bar. Plain Ink scrolling — reliable on every terminal (the
+  // alt-screen full-screen variant bled prior scrollback through the gaps).
+  const inputColor = (MODE_META[mode] || {}).color || AMBER;
   return html`
-    <${Box} flexDirection="column" width=${dims.cols} height=${dims.rows} paddingX=${1}>
+    <${Box} flexDirection="column" paddingX=${1}>
       <${Banner} session=${session} model=${model} cwd=${cwd} />
 
-      <${Box} flexDirection="row" height=${bodyH}>
-        <${Box} flexDirection="column" flexGrow=${1} paddingRight=${1}>
-          <${Box} flexGrow=${1} />
-          ${confirm
-            ? html`<${ConfirmPanel} c=${confirm} maxLines=${Math.max(3, bodyH - 5)} />`
-            : html`<${Box} flexDirection="column">
-                ${tail.map((m, i) => html`<${Message} key=${messages.length - tail.length + i} m=${m} />`)}
-                ${busy ? liveRegion : null}
-              <//>`}
-        <//>
-        <${Sidebar} files=${edited} stats=${editStats} todos=${todos} height=${bodyH}
-          maxItems=${Math.max(1, bodyH - 3)} />
-      <//>
+      ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
 
-      <${Box} height=${INPUT_H}>
-        <${Box} borderStyle="round" borderColor=${(MODE_META[mode] || {}).color || AMBER} paddingX=${1} flexGrow=${1}>
-          <${Text} color=${AMBER}>› </>
-          <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-            placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
-              : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
-              : 'describe a coding task…'} />
+      ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
+
+      ${busy ? html`
+        <${Box} flexDirection="column" marginTop=${1}>
+          ${steps.slice(-6).map((s, i) => html`<${Text} key=${i} color=${DIM}>  ⎿ ${s}</>`)}
+          <${Box}>
+            <${Text} color=${AMBER}><${Spinner} type="star" /> </>
+            ${session ? html`
+              <${Text} color=${AMBER}>${verb}… </>
+              <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
+            ` : html`<${Text} color=${DIM}>${status}</>`}
+          <//>
         <//>
+      ` : null}
+
+      <${Box} flexDirection="row" marginTop=${1} alignItems="flex-start">
+        <${Box} flexDirection="column" flexGrow=${1}>
+          <${Box} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
+            <${Text} color=${AMBER}>› </>
+            <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
+              placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
+                : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
+                : 'describe a coding task…'} />
+          <//>
+        <//>
+        <${Sidebar} files=${edited} stats=${editStats} todos=${todos} />
       <//>
 
       <${StatusBar} session=${session} model=${model} cwd=${cwd} mode=${mode}
