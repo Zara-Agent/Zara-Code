@@ -391,7 +391,11 @@ export function App({ model, cwd }) {
         <${Box} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
           <${Text} color=${AMBER}>› </>
           <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-            placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
+            focus=${!confirm}
+            placeholder=${confirm ? (confirm.kind === 'command' || confirm.tool === 'run_command'
+                ? '[y] run · [a] always · [n] deny'
+                : '[y] apply · [a] apply all · [n] skip')
+              : planPending ? '⏎ approve & execute the plan — or type a new task'
               : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
               : 'describe a coding task…'} />
         <//>
