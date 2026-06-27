@@ -77,13 +77,20 @@ export function Message({ m }) {
   if (m.role === 'error') {
     return html`<${Box}><${Text} color=${ERR}>✗ ${m.text}</><//>`;
   }
-  // Rhea reply (+ optional edited-files result line)
+  // Rhea reply: prose + a PERSISTENT action log (what she actually did — the
+  // tool steps, kept in the transcript Claude-Code-style instead of vanishing)
+  // + optional edited-files line + timing.
   return html`
     <${Box} flexDirection="column" marginY=${1}>
       <${Box}>
         <${Text} color=${AMBER} bold>⏺ </>
         <${Box} flexGrow=${1}><${Text}>${m.text}</><//>
       <//>
+      ${m.steps && m.steps.length ? html`
+        <${Box} flexDirection="column">
+          ${m.steps.map((s, i) => html`<${Text} key=${i} color=${DIM}>  ⎿ ${s}</>`)}
+        <//>
+      ` : null}
       ${m.edited && m.edited.length ? html`
         <${Text} color=${OK}>  ⎿ ${m.edited.length} file${m.edited.length > 1 ? 's' : ''} edited · ${m.edited.join(', ')}${m.status && m.status !== 'success' ? `  (${m.status})` : ''}</>
       ` : null}
@@ -206,6 +213,7 @@ export function App({ model, cwd }) {
   const startRef = useRef(0);
   const lastTaskRef = useRef(null);    // last task submitted (for /retry)
   const lastReplyRef = useRef(null);   // Rhea's last reply text (for /copy)
+  const stepsRef = useRef([]);         // actions taken this task (persisted on the reply)
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
 
@@ -224,7 +232,10 @@ export function App({ model, cwd }) {
     engineRef.current = engine;
     engine.on('notify', (method, params) => {
       if (method === 'stream.status') setStatus(params.text || 'working…');
-      if (method === 'stream.step') setSteps((s) => [...s, params.text || '']);
+      if (method === 'stream.step') {
+        stepsRef.current.push(params.text || '');   // keep for the persisted action log
+        setSteps((s) => [...s, params.text || '']);
+      }
       if (method === 'stream.error') add('error', params.message || 'error');
       if (method === 'confirm.request') setConfirm(params);   // {id,tool,path,preview}
       if (method === 'todos.update') setTodos(params.todos || []);   // live checklist
@@ -319,6 +330,7 @@ export function App({ model, cwd }) {
     add('user', msg);
     lastTaskRef.current = msg;          // remember for /retry
     setSteps([]);
+    stepsRef.current = [];              // fresh action log for this task
     setTodos([]);          // fresh checklist per task; the turn repopulates it
     setBusy(true);
     setStatus('thinking…');
@@ -326,8 +338,11 @@ export function App({ model, cwd }) {
       const r = await engineRef.current.send(msg);
       const secs = Math.floor((Date.now() - startRef.current) / 1000);
       lastReplyRef.current = r.text || '';   // remember for /copy
+      // Persist the action log onto the reply (collapse consecutive dupes so a
+      // repeated 'using run_command…' doesn't spam the transcript).
+      const steps = stepsRef.current.filter((s, i, a) => s && s !== a[i - 1]);
       add('rhea', r.text || '(no output)',
-        { status: r.status, edited: r.edited || [], secs, doneVerb: pick(DONE_VERBS) });
+        { status: r.status, edited: r.edited || [], secs, steps, doneVerb: pick(DONE_VERBS) });
       if (r.edited && r.edited.length)   // accumulate for the status bar's edit count
         setEdited((e) => [...new Set([...e, ...r.edited])]);
       setPlanPending(!!planMode);        // a plan-mode reply awaits approval
