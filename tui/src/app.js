@@ -43,6 +43,17 @@ const DONE_VERBS = [
 ];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
+// Permission modes (Claude-Code style), cycled with shift+tab. Each has a
+// short label + a color for the status-bar pill.
+const MODES = ['normal', 'auto-edits', 'plan', 'bypass'];
+const MODE_META = {
+  'normal':     { label: 'normal',      color: DIM,    desc: 'ask before edits & commands' },
+  'auto-edits': { label: 'auto-edits',  color: OK,     desc: 'auto-apply edits, ask commands' },
+  'plan':       { label: 'plan',        color: 'cyan', desc: 'read-only — Rhea only plans' },
+  'bypass':     { label: 'bypass',      color: ERR,    desc: 'run everything, no prompts' },
+};
+const nextMode = (m) => MODES[(MODES.indexOf(m) + 1) % MODES.length];
+
 // Count +/- lines in a unified diff (ignoring the ---/+++ file headers) so the
 // sidebar can show opencode-style per-file addition/removal counts.
 const diffStats = (preview) => {
@@ -128,23 +139,31 @@ export function Message({ m }) {
 // A pending-write confirmation panel (Claude-Code's "apply this edit?" gate).
 // Shows the target path + a colored unified diff and the y/a/n choices.
 export function ConfirmPanel({ c, maxLines = 24 }) {
+  const isCmd = c.kind === 'command' || c.tool === 'run_command';
   const all = String(c.preview || '').split('\n');
   const lines = all.slice(0, maxLines);
   const clipped = all.length - lines.length;
   const colorFor = (ln) => {
+    if (isCmd) return AMBER;
     if (ln.startsWith('+') && !ln.startsWith('+++')) return OK;
     if (ln.startsWith('-') && !ln.startsWith('---')) return ERR;
     if (ln.startsWith('@@')) return USER;
     return DIM;
   };
+  const prog = isCmd ? String(c.path || '').trim().split(/\s+/)[0] : '';
+  const footer = isCmd
+    ? `[y] run once   [a] always allow ${prog || 'this'}   [n] deny   (esc denies)`
+    : '[y] apply   [a] apply all   [n] skip   (esc skips)';
   return html`
     <${Box} flexDirection="column" marginY=${1} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
-      <${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>
+      ${isCmd
+        ? html`<${Text} color=${AMBER} bold>⌘ run command?</>`
+        : html`<${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>`}
       <${Box} flexDirection="column" marginY=${1}>
         ${lines.map((ln, i) => html`<${Text} key=${i} color=${colorFor(ln)} wrap="truncate-end">${ln || ' '}</>`)}
-        ${clipped > 0 ? html`<${Text} color=${DIM}>… ${clipped} more diff lines</>` : null}
+        ${clipped > 0 ? html`<${Text} color=${DIM}>… ${clipped} more ${isCmd ? 'lines' : 'diff lines'}</>` : null}
       <//>
-      <${Text} color=${DIM}>[y] apply   [a] apply all   [n] skip   (esc skips)</>
+      <${Text} color=${DIM}>${footer}</>
     <//>
   `;
 }
@@ -178,13 +197,15 @@ export function Sidebar({ files, stats, height, maxItems = 12 }) {
 // opencode-style bottom status bar: full-width, segmented. Left = help hint +
 // cwd; right = session edit count, live timer while busy, and the model badge.
 // Background-colored "pills" (like opencode's segments) rather than plain text.
-export function StatusBar({ session, model, cwd, edits, busy, elapsed }) {
+export function StatusBar({ session, model, cwd, edits, busy, elapsed, mode = 'normal' }) {
   const modelName = session ? session.model : (model || 'starting…');
+  const mm = MODE_META[mode] || MODE_META.normal;
   return html`
     <${Box} justifyContent="space-between">
       <${Box}>
         <${Text} backgroundColor=${BAR_BG} color=${BAR_FG} bold> /help </>
-        <${Text} color=${DIM}> ${short(session ? session.cwd : cwd)} </>
+        <${Text} color=${mm.color} bold> ${mm.label} </>
+        <${Text} color=${DIM}>⇧⇥  ${short(session ? session.cwd : cwd)} </>
       <//>
       <${Box}>
         ${edits > 0 ? html`<${Text} color=${OK}>✚ ${edits} edited  </>` : null}
@@ -208,6 +229,8 @@ export function App({ model, cwd }) {
   const [confirm, setConfirm] = useState(null);   // pending write awaiting y/n/a
   const [edited, setEdited] = useState([]);        // cumulative files touched (session)
   const [editStats, setEditStats] = useState({});  // path -> {add,del} (from confirm diffs)
+  const [mode, setMode] = useState('normal');      // permission mode (shift+tab)
+  const [planPending, setPlanPending] = useState(false);  // a plan awaiting approval
   const engineRef = useRef(null);
   const startRef = useRef(0);
 
@@ -250,9 +273,13 @@ export function App({ model, cwd }) {
       else if (low === 'a') decision = 'always';
       else if (low === 'n' || key.escape) decision = 'no';
       if (decision) {
+        const isCmd = confirm.kind === 'command' || confirm.tool === 'run_command';
         engineRef.current?.confirmRespond(confirm.id, decision);
-        add('sys', `${decision === 'no' ? 'skipped' : (decision === 'always' ? 'apply-all' : 'applied')} → ${short(confirm.path || '?')}`);
-        if (decision !== 'no' && confirm.path) {   // record the diff in the sidebar
+        const noun = isCmd ? `$ ${confirm.path}` : short(confirm.path || '?');
+        const verb = decision === 'no' ? (isCmd ? 'denied' : 'skipped')
+          : decision === 'always' ? (isCmd ? 'always-allow' : 'apply-all') : (isCmd ? 'ran' : 'applied');
+        add('sys', `${verb} → ${noun}`);
+        if (decision !== 'no' && !isCmd && confirm.path) {   // record the diff in the sidebar
           const p = confirm.path, d = diffStats(confirm.preview);
           setEdited((e) => (e.includes(p) ? e : [...e, p]));
           setEditStats((m) => {
@@ -262,6 +289,14 @@ export function App({ model, cwd }) {
         }
         setConfirm(null);
       }
+      return;
+    }
+    // shift+tab cycles the permission mode (normal → auto-edits → plan → bypass).
+    if (key.tab && key.shift) {
+      const m = nextMode(mode);
+      setMode(m);
+      engineRef.current?.setMode(m);
+      add('sys', `mode: ${m} — ${(MODE_META[m] || {}).desc || ''}`);
       return;
     }
     // esc while Rhea is working = interrupt: abandon the turn, reset the engine.
@@ -304,18 +339,18 @@ export function App({ model, cwd }) {
       return true;
     }
     if (name === 'help') {
-      add('sys', 'commands:  /model <tag>  ·  /clear  ·  /quit  ·  (esc interrupts a running task)');
+      add('sys', 'commands:  /model <tag>  ·  /clear  ·  /quit');
+      add('sys', 'keys:  shift+tab cycles permission mode (normal · auto-edits · plan · bypass)  ·  esc interrupts');
+      add('sys', 'confirms:  [y] once  ·  [a] always  ·  [n] deny   ·   plan ready: ⏎ on empty prompt = approve & execute');
       return true;
     }
     add('error', `unknown command: /${name}`);
     return true;
   };
 
-  const submit = async () => {
-    const msg = input.trim();
-    if (!msg || busy) return;
-    setInput('');
-    if (msg.startsWith('/')) { handleSlash(msg); return; }
+  // Send a task to Rhea. `planMode` is captured so we know whether the reply
+  // is a plan awaiting approval.
+  const runTask = async (msg, planMode) => {
     add('user', msg);
     setSteps([]);
     setBusy(true);
@@ -327,9 +362,31 @@ export function App({ model, cwd }) {
         { status: r.status, edited: r.edited || [], secs, doneVerb: pick(DONE_VERBS) });
       if (r.edited && r.edited.length)   // accumulate for the status bar's edit count
         setEdited((e) => [...new Set([...e, ...r.edited])]);
+      setPlanPending(!!planMode);        // a plan-mode reply awaits approval
     } catch (e) {
       if (e.message !== 'interrupted') add('error', e.message);  // esc handles its own UI
     } finally { setBusy(false); setStatus(''); setSteps([]); }
+  };
+
+  const submit = async () => {
+    const msg = input.trim();
+    if (busy) return;
+    // Enter on an empty prompt with a plan ready = approve & execute: drop to
+    // auto-edits and tell Rhea to carry out the plan she just laid out.
+    if (!msg) {
+      if (planPending) {
+        setPlanPending(false);
+        setMode('auto-edits');
+        engineRef.current?.setMode('auto-edits');
+        add('sys', 'plan approved — executing (auto-edits)');
+        runTask('Go ahead — execute the plan you just described.', false);
+      }
+      return;
+    }
+    setInput('');
+    if (msg.startsWith('/')) { handleSlash(msg); return; }
+    setPlanPending(false);
+    runTask(msg, mode === 'plan');
   };
 
   // ── fixed full-screen layout ────────────────────────────────────────────────
@@ -377,14 +434,16 @@ export function App({ model, cwd }) {
       <//>
 
       <${Box} height=${INPUT_H}>
-        <${Box} borderStyle="round" borderColor=${AMBER} paddingX=${1} flexGrow=${1}>
+        <${Box} borderStyle="round" borderColor=${(MODE_META[mode] || {}).color || AMBER} paddingX=${1} flexGrow=${1}>
           <${Text} color=${AMBER}>› </>
           <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-            placeholder="describe a coding task…" />
+            placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
+              : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
+              : 'describe a coding task…'} />
         <//>
       <//>
 
-      <${StatusBar} session=${session} model=${model} cwd=${cwd}
+      <${StatusBar} session=${session} model=${model} cwd=${cwd} mode=${mode}
         edits=${edited.length} busy=${busy} elapsed=${elapsed} />
     <//>
   `;

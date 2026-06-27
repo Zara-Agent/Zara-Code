@@ -88,15 +88,25 @@ class Engine:
         self.model = _CODE_MODEL
         self.cwd = os.getcwd()
         self.session_id = "zc-1"
-        # Confirm-before-write state. Each pending edit gets an id mapped to a
-        # Future the run_task coroutine awaits; the TUI answers via
-        # confirm.respond. "always" flips auto_approve so the rest of the turn
-        # applies without asking.
+        # Permission/confirm state. Each pending action (edit or command) gets
+        # an id mapped to a Future the run_task coroutine awaits; the TUI answers
+        # via confirm.respond. "always" flips auto_approve (edits) or adds the
+        # program to allow_cmds (commands) so the rest of the session/turn runs
+        # without asking.
         self._confirms: dict[int, asyncio.Future] = {}
-        self._confirm_paths: dict[int, str] = {}
+        self._confirm_meta: dict[int, tuple[str, str]] = {}   # id -> (tool, target)
         self._declined_paths: set[str] = set()
         self._confirm_id = 0
         self._auto_approve = False
+        # Permission MODE (Claude-Code style, cycled via shift+tab in the TUI):
+        #   normal     — ask before edits AND commands
+        #   auto-edits — auto-approve edits, still ask before commands
+        #   plan       — read-only: edits/commands are blocked, Rhea only plans
+        #   bypass     — approve everything, no prompts (YOLO)
+        self.mode = "normal"
+        # Sticky per-session "always allow" command programs (first token):
+        # e.g. once you allow `pytest`, future `pytest …` runs don't re-ask.
+        self.allow_cmds: set[str] = set()
         # Multi-turn memory: a clean (role, text) transcript of prior turns,
         # rehydrated into Rhea each turn so she remembers the conversation
         # ("search the codebase" → "now improve it"). Internal verify/nudge
@@ -141,45 +151,75 @@ class Engine:
             os.environ["CODING_MODEL"] = m
         return {"model": self.model}
 
-    async def confirm(self, name: str, path: str, preview: str) -> bool:
-        """Ask the TUI to approve a pending file write. Emits a confirm.request
-        notification and awaits the matching confirm.respond. 'always' (set via
-        confirm_respond) makes the rest of the turn auto-approve. Resets per
-        turn in chat_send."""
-        if self._auto_approve:
+    _MODES = ("normal", "auto-edits", "plan", "bypass")
+
+    def set_mode(self, params: dict) -> dict:
+        """Set the permission mode (TUI shift+tab). Returns the active mode."""
+        m = (params.get("mode") or "").strip().lower()
+        if m in self._MODES:
+            self.mode = m
+        return {"mode": self.mode}
+
+    @staticmethod
+    def _prog(cmd: str) -> str:
+        """The program a command runs — its first token (e.g. 'pytest')."""
+        parts = (cmd or "").strip().split()
+        return parts[0] if parts else ""
+
+    async def confirm(self, name: str, target: str, preview: str) -> bool:
+        """Permission gate for a pending action (edit or run_command). Honors
+        the current mode and sticky allow-rules; otherwise emits a
+        confirm.request and awaits the TUI's confirm.respond.
+
+          bypass     → always allow
+          edits in auto-edits / after a turn 'always' → allow without asking
+          commands whose program is in allow_cmds → allow without asking
+          a path declined this turn → stay denied (don't re-ask)
+        """
+        if self.mode == "bypass":
             return True
-        # Already said no to THIS file this turn? Don't re-ask — the model
-        # tends to re-attempt the same declined write until its retry guard
-        # trips. One decline = declined for the turn.
-        if path and path in self._declined_paths:
-            return False
+        is_cmd = (name == "run_command")
+        if is_cmd:
+            if self._prog(target) in self.allow_cmds:
+                return True
+        else:
+            if self.mode == "auto-edits" or self._auto_approve:
+                return True
+            if target and target in self._declined_paths:
+                return False
         self._confirm_id += 1
         cid = self._confirm_id
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
         self._confirms[cid] = fut
-        self._confirm_paths[cid] = path
+        self._confirm_meta[cid] = (name, target)
         _notify("confirm.request",
-                {"id": cid, "tool": name, "path": path, "preview": preview})
+                {"id": cid, "tool": name, "path": target, "preview": preview,
+                 "kind": "command" if is_cmd else "edit"})
         try:
             return bool(await fut)
         finally:
             self._confirms.pop(cid, None)
-            self._confirm_paths.pop(cid, None)
+            self._confirm_meta.pop(cid, None)
 
     def confirm_respond(self, params: dict) -> dict:
-        """Answer a confirm.request: decision is 'yes' | 'no' | 'always'.
-        'always' approves this one AND every remaining write this turn."""
+        """Answer a confirm.request: 'yes' | 'no' | 'always'. 'always' on an
+        edit auto-approves the rest of the turn; on a command it adds that
+        program to the session allow-list so it never re-asks."""
         cid = params.get("id")
         decision = (params.get("decision") or "").strip().lower()
+        tool, target = self._confirm_meta.get(cid, ("", ""))
         if decision in ("always", "all", "a"):
-            self._auto_approve = True
             approve = True
+            if tool == "run_command":
+                prog = self._prog(target)
+                if prog:
+                    self.allow_cmds.add(prog)
+            else:
+                self._auto_approve = True
         else:
             approve = decision in ("yes", "y", "approve", "apply", "true")
-        if not approve:
-            path = self._confirm_paths.get(cid)
-            if path:
-                self._declined_paths.add(path)   # don't re-ask this file this turn
+            if not approve and tool != "run_command" and target:
+                self._declined_paths.add(target)   # don't re-ask this file this turn
         fut = self._confirms.get(cid)
         if fut is not None and not fut.done():
             fut.set_result(approve)
@@ -205,7 +245,8 @@ class Engine:
             message,
             context={"gateway": self.gateway, "on_progress": _on_progress,
                      "model": self.model, "confirm": self.confirm,
-                     "history": list(self.history)},
+                     "history": list(self.history),
+                     "plan_mode": self.mode == "plan"},
             chat_id=0)
         text = (getattr(result, "output", None) or "").strip()
         files = list(getattr(result, "files", None) or [])
@@ -237,6 +278,8 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, await engine.chat_send(params))
         elif method == "session.set_model":
             _result(req_id, engine.set_model(params))
+        elif method == "session.set_mode":
+            _result(req_id, engine.set_mode(params))
         elif method == "confirm.respond":
             _result(req_id, engine.confirm_respond(params))
         elif method == "chat.reset":
