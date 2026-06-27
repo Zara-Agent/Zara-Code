@@ -43,6 +43,20 @@ const DONE_VERBS = [
 ];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
+// Count +/- lines in a unified diff (ignoring the ---/+++ file headers) so the
+// sidebar can show opencode-style per-file addition/removal counts.
+const diffStats = (preview) => {
+  let add = 0, del = 0;
+  for (const ln of String(preview || '').split('\n')) {
+    if (ln.startsWith('+') && !ln.startsWith('+++')) add++;
+    else if (ln.startsWith('-') && !ln.startsWith('---')) del++;
+  }
+  return { add, del };
+};
+// Show the last 2 path segments (dir/file) — enough to disambiguate, fits the
+// narrow sidebar column.
+const tail2 = (p) => short(p).split('/').slice(-2).join('/');
+
 function Banner({ session, model, cwd }) {
   return html`
     <${Box} flexDirection="column" marginBottom=${1}>
@@ -103,6 +117,32 @@ export function ConfirmPanel({ c }) {
   `;
 }
 
+// opencode-style "Modified Files" sidebar — a bordered right-hand column listing
+// the files Rhea has touched this session, each with +adds/-dels (parsed from
+// the confirm-diff when known). Pinned to the bottom-right live frame so it
+// stays visible while the message history scrolls above it.
+export function Sidebar({ files, stats }) {
+  const shown = files.slice(-12);
+  const hidden = files.length - shown.length;
+  return html`
+    <${Box} flexDirection="column" width=${34} marginLeft=${2}
+      borderStyle="round" borderColor=${DIM} paddingX=${1}>
+      <${Text} color=${AMBER} bold>Modified Files${files.length ? ` (${files.length})` : ''}</>
+      ${files.length === 0
+        ? html`<${Text} color=${DIM}>No modified files</>`
+        : shown.map((f, i) => {
+            const s = stats[f];
+            return html`
+              <${Box} key=${i} justifyContent="space-between">
+                <${Box} flexShrink=${1}><${Text} color=${BAR_FG} wrap="truncate-start">${tail2(f)}</><//>
+                ${s ? html`<${Text}> <${Text} color=${OK}>+${s.add}</> <${Text} color=${ERR}>-${s.del}</><//>` : null}
+              <//>`;
+          })}
+      ${hidden > 0 ? html`<${Text} color=${DIM}>… +${hidden} more</>` : null}
+    <//>
+  `;
+}
+
 // opencode-style bottom status bar: full-width, segmented. Left = help hint +
 // cwd; right = session edit count, live timer while busy, and the model badge.
 // Background-colored "pills" (like opencode's segments) rather than plain text.
@@ -135,6 +175,7 @@ export function App({ model, cwd }) {
   const [verb, setVerb] = useState(WORKING_VERBS[0]);
   const [confirm, setConfirm] = useState(null);   // pending write awaiting y/n/a
   const [edited, setEdited] = useState([]);        // cumulative files touched (session)
+  const [editStats, setEditStats] = useState({});  // path -> {add,del} (from confirm diffs)
   const engineRef = useRef(null);
   const startRef = useRef(0);
 
@@ -168,6 +209,14 @@ export function App({ model, cwd }) {
       if (decision) {
         engineRef.current?.confirmRespond(confirm.id, decision);
         add('sys', `${decision === 'no' ? 'skipped' : (decision === 'always' ? 'apply-all' : 'applied')} → ${short(confirm.path || '?')}`);
+        if (decision !== 'no' && confirm.path) {   // record the diff in the sidebar
+          const p = confirm.path, d = diffStats(confirm.preview);
+          setEdited((e) => (e.includes(p) ? e : [...e, p]));
+          setEditStats((m) => {
+            const s = m[p] || { add: 0, del: 0 };
+            return { ...m, [p]: { add: s.add + d.add, del: s.del + d.del } };
+          });
+        }
         setConfirm(null);
       }
       return;
@@ -248,28 +297,29 @@ export function App({ model, cwd }) {
 
       ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
 
-      ${busy ? html`
-        <${Box} flexDirection="column" marginTop=${1}>
-          ${steps.slice(-6).map((s, i) => html`
-            <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
-          `)}
-          <${Box}>
-            <${Text} color=${AMBER}><${Spinner} type="star" /> </>
-            ${session ? html`
-              <${Text} color=${AMBER}>${verb}… </>
-              <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
-            ` : html`<${Text} color=${DIM}>${status}</>`}
-          <//>
+      <${Box} flexDirection="row" marginTop=${1} alignItems="flex-start">
+        <${Box} flexDirection="column" flexGrow=${1}>
+          ${busy ? html`
+            ${steps.slice(-6).map((s, i) => html`
+              <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
+            `)}
+            <${Box}>
+              <${Text} color=${AMBER}><${Spinner} type="star" /> </>
+              ${session ? html`
+                <${Text} color=${AMBER}>${verb}… </>
+                <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
+              ` : html`<${Text} color=${DIM}>${status}</>`}
+            <//>
+          ` : html`
+            <${Box} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
+              <${Text} color=${AMBER}>› </>
+              <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
+                placeholder="describe a coding task…" />
+            <//>
+          `}
         <//>
-      ` : html`
-        <${Box} flexDirection="column" marginTop=${1}>
-          <${Box} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
-            <${Text} color=${AMBER}>› </>
-            <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-              placeholder="describe a coding task…" />
-          <//>
-        <//>
-      `}
+        <${Sidebar} files=${edited} stats=${editStats} />
+      <//>
 
       <${StatusBar} session=${session} model=${model} cwd=${cwd}
         edits=${edited.length} busy=${busy} elapsed=${elapsed} />
