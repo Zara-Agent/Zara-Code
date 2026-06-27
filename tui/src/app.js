@@ -98,11 +98,14 @@ export function Message({ m }) {
 export function ConfirmPanel({ c, maxLines = 24 }) {
   const isCmd = c.kind === 'command' || c.tool === 'run_command';
   const isDel = c.tool === 'delete_file';
+  const isPush = c.tool === 'git_push';
+  const isPr = c.tool === 'open_pr';
+  const isGit = isPush || isPr;
   const all = String(c.preview || '').split('\n');
   const lines = all.slice(0, maxLines);
   const clipped = all.length - lines.length;
   const colorFor = (ln) => {
-    if (isCmd) return AMBER;
+    if (isCmd || isGit) return AMBER;
     if (isDel) return ERR;
     if (ln.startsWith('+') && !ln.startsWith('+++')) return OK;
     if (ln.startsWith('-') && !ln.startsWith('---')) return ERR;
@@ -114,14 +117,21 @@ export function ConfirmPanel({ c, maxLines = 24 }) {
     ? `[y] run once   [a] always allow ${prog || 'this'}   [n] deny   (esc denies)`
     : isDel
     ? '[y] delete   [a] delete all   [n] keep   (esc keeps)'
+    : isGit
+    ? `[y] ${isPush ? 'push' : 'open PR'}   [n] cancel   (esc cancels)`
     : '[y] apply   [a] apply all   [n] skip   (esc skips)';
+  const header = isCmd
+    ? html`<${Text} color=${AMBER} bold>⌘ run command?</>`
+    : isDel
+    ? html`<${Text} color=${AMBER} bold>🗑  delete file → <${Text} color=${ERR}>${short(c.path || '?')}</>?</>`
+    : isPush
+    ? html`<${Text} color=${AMBER} bold>⇡ push branch to remote?</>`
+    : isPr
+    ? html`<${Text} color=${AMBER} bold>⇪ open a pull request?</>`
+    : html`<${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>`;
   return html`
     <${Box} flexDirection="column" marginY=${1} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
-      ${isCmd
-        ? html`<${Text} color=${AMBER} bold>⌘ run command?</>`
-        : isDel
-        ? html`<${Text} color=${AMBER} bold>🗑  delete file → <${Text} color=${ERR}>${short(c.path || '?')}</>?</>`
-        : html`<${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>`}
+      ${header}
       <${Box} flexDirection="column" marginY=${1}>
         ${lines.map((ln, i) => html`<${Text} key=${i} color=${colorFor(ln)} wrap="truncate-end">${ln || ' '}</>`)}
         ${clipped > 0 ? html`<${Text} color=${DIM}>… ${clipped} more ${isCmd ? 'lines' : 'diff lines'}</>` : null}
@@ -235,14 +245,19 @@ export function App({ model, cwd }) {
       if (decision) {
         const isCmd = confirm.kind === 'command' || confirm.tool === 'run_command';
         const isDel = confirm.tool === 'delete_file';
+        const isPush = confirm.tool === 'git_push';
+        const isPr = confirm.tool === 'open_pr';
+        const isGit = isPush || isPr;
         engineRef.current?.confirmRespond(confirm.id, decision);
         const noun = isCmd ? `$ ${confirm.path}` : short(confirm.path || '?');
-        const verb = decision === 'no' ? (isCmd ? 'denied' : isDel ? 'kept' : 'skipped')
-          : decision === 'always' ? (isCmd ? 'always-allow (saved)' : isDel ? 'delete-all' : 'apply-all')
-          : (isCmd ? 'ran' : isDel ? 'deleted' : 'applied');
+        const verb = decision === 'no'
+            ? (isCmd ? 'denied' : isDel ? 'kept' : isGit ? 'cancelled' : 'skipped')
+          : decision === 'always'
+            ? (isCmd ? 'always-allow (saved)' : isDel ? 'delete-all' : isGit ? (isPush ? 'pushed' : 'opened PR') : 'apply-all')
+            : (isCmd ? 'ran' : isDel ? 'deleted' : isPush ? 'pushed' : isPr ? 'opened PR' : 'applied');
         add('sys', `${verb} → ${noun}`);
-        // Count edits toward the status bar — but a delete isn't an edited file.
-        if (decision !== 'no' && !isCmd && !isDel && confirm.path) {
+        // Count edits toward the status bar — a delete/push/PR isn't an edited file.
+        if (decision !== 'no' && !isCmd && !isDel && !isGit && confirm.path) {
           const p = confirm.path;
           setEdited((e) => (e.includes(p) ? e : [...e, p]));
         }
@@ -404,6 +419,8 @@ export function App({ model, cwd }) {
             placeholder=${confirm ? (confirm.kind === 'command' || confirm.tool === 'run_command'
                 ? '[y] run · [a] always · [n] deny'
                 : confirm.tool === 'delete_file' ? '[y] delete · [a] delete all · [n] keep'
+                : confirm.tool === 'git_push' ? '[y] push · [n] cancel'
+                : confirm.tool === 'open_pr' ? '[y] open PR · [n] cancel'
                 : '[y] apply · [a] apply all · [n] skip')
               : planPending ? '⏎ approve & execute the plan — or type a new task'
               : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
