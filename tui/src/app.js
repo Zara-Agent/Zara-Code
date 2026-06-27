@@ -3,7 +3,7 @@
 // Accent = bright white (ANSI whiteBright — renders consistently on any term).
 // Drives the Python engine (Rhea) over stdio JSON-RPC. Buildless via htm.
 import React, { useState, useEffect, useRef } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import TextInput from 'ink-text-input';
 import Spinner from 'ink-spinner';
 import os from 'node:os';
@@ -183,10 +183,22 @@ export function App({ model, cwd }) {
   const [mode, setMode] = useState('normal');      // permission mode (shift+tab)
   const [planPending, setPlanPending] = useState(false);  // a plan awaiting approval
   const [todos, setTodos] = useState([]);          // live task checklist (TodoWrite)
+  const { stdout } = useStdout();
+  const [rows, setRows] = useState((stdout && stdout.rows) || 24);  // viewport height
   const engineRef = useRef(null);
   const startRef = useRef(0);
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
+
+  // Track the terminal height so the layout can fill the viewport and pin the
+  // input to the bottom (Claude-Code style). Re-render on resize.
+  useEffect(() => {
+    if (!stdout) return;
+    const onResize = () => setRows(stdout.rows || 24);
+    onResize();
+    stdout.on('resize', onResize);
+    return () => stdout.off('resize', onResize);
+  }, [stdout]);
 
   useEffect(() => {
     const engine = new Engine({ cwd, model });
@@ -342,46 +354,51 @@ export function App({ model, cwd }) {
     runTask(msg, mode === 'plan');
   };
 
-  // ── single-column layout (Claude-Code style) ────────────────────────────────
-  // One tight column that flows top-down: banner · message history · live task
-  // checklist · (confirm | working spinner) · full-width input · status line.
-  // No floating sidebar — modified-file info shows inline on each reply and the
-  // session edit count rides in the status bar. Plain Ink scrolling (no
-  // alt-screen — that ghosted prior scrollback through the layout gaps).
+  // ── viewport-filling layout (Claude-Code style) ─────────────────────────────
+  // The whole column fills the terminal height (minHeight=rows) so the input is
+  // PINNED TO THE BOTTOM, not glued under the banner: banner + message history +
+  // todos live in a flexGrow top region that pushes everything else down; the
+  // confirm/working spinner, full-width input and status line sit at the bottom.
+  // As history overflows the viewport the column grows past it and the terminal
+  // scrolls naturally (no alt-screen — that ghosted prior scrollback).
   const inputColor = (MODE_META[mode] || {}).color || AMBER;
   return html`
-    <${Box} flexDirection="column" paddingX=${1}>
-      <${Banner} session=${session} model=${model} cwd=${cwd} />
+    <${Box} flexDirection="column" minHeight=${rows - 1} paddingX=${1}>
+      <${Box} flexDirection="column" flexGrow=${1}>
+        <${Banner} session=${session} model=${model} cwd=${cwd} />
 
-      ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
+        ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
 
-      ${todos.length ? html`<${TodoList} todos=${todos} />` : null}
-
-      ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
-
-      ${busy ? html`
-        <${Box} flexDirection="column" marginTop=${1}>
-          ${steps.slice(-6).map((s, i) => html`<${Text} key=${i} color=${DIM}>  ⎿ ${s}</>`)}
-          <${Box}>
-            <${Text} color=${AMBER}><${Spinner} type="star" /> </>
-            ${session ? html`<${Box}>
-              <${Text} color=${AMBER}>${verb}… </>
-              <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
-            <//>` : html`<${Text} color=${DIM}>${status}</>`}
-          <//>
-        <//>
-      ` : null}
-
-      <${Box} marginTop=${1} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
-        <${Text} color=${AMBER}>› </>
-        <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-          placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
-            : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
-            : 'describe a coding task…'} />
+        ${todos.length ? html`<${TodoList} todos=${todos} />` : null}
       <//>
 
-      <${StatusBar} session=${session} model=${model} cwd=${cwd} mode=${mode}
-        edits=${edited.length} busy=${busy} elapsed=${elapsed} />
+      <${Box} flexDirection="column">
+        ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
+
+        ${busy ? html`
+          <${Box} flexDirection="column" marginBottom=${1}>
+            ${steps.slice(-6).map((s, i) => html`<${Text} key=${i} color=${DIM}>  ⎿ ${s}</>`)}
+            <${Box}>
+              <${Text} color=${AMBER}><${Spinner} type="star" /> </>
+              ${session ? html`<${Box}>
+                <${Text} color=${AMBER}>${verb}… </>
+                <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
+              <//>` : html`<${Text} color=${DIM}>${status}</>`}
+            <//>
+          <//>
+        ` : null}
+
+        <${Box} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
+          <${Text} color=${AMBER}>› </>
+          <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
+            placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
+              : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
+              : 'describe a coding task…'} />
+        <//>
+
+        <${StatusBar} session=${session} model=${model} cwd=${cwd} mode=${mode}
+          edits=${edited.length} busy=${busy} elapsed=${elapsed} />
+      <//>
     <//>
   `;
 }
