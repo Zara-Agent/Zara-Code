@@ -27,6 +27,15 @@ const MODEL_BG = '#454b5e';    // model badge background (a touch brighter)
 
 const short = (p) => p.replace(os.homedir(), '~');
 
+// Colour a unified-diff line (shared by the edit log + confirm panel).
+const diffLineColor = (ln) => {
+  if (ln.startsWith('+') && !ln.startsWith('+++')) return OK;
+  if (ln.startsWith('-') && !ln.startsWith('---')) return ERR;
+  if (ln.startsWith('@@')) return USER;
+  return DIM;
+};
+const editVerb = (k) => (k === 'delete_file' ? 'Delete' : k === 'write_file' ? 'Create' : 'Update');
+
 // Whimsical status verbs (à la Claude Code's "Crunching…"). Rotated at random
 // while Rhea works so the wait has some personality — the real tool steps still
 // scroll above. Two pools: present-tense for the live line, past for the
@@ -89,6 +98,21 @@ export function Message({ m }) {
       ${m.steps && m.steps.length ? html`
         <${Box} flexDirection="column">
           ${m.steps.map((s, i) => html`<${Text} key=${i} color=${DIM}>  ⎿ ${s}</>`)}
+        <//>
+      ` : null}
+      ${m.edits && m.edits.length ? html`
+        <${Box} flexDirection="column">
+          ${m.edits.map((e, i) => html`
+            <${Box} key=${i} flexDirection="column">
+              <${Box}>
+                <${Text} color=${USER}>  ✎ ${editVerb(e.kind)}(${short(e.path || '?')})  </>
+                <${Text} color=${OK}>+${e.added || 0} </>
+                <${Text} color=${ERR}>-${e.removed || 0}</>
+              <//>
+              ${String(e.diff || '').split('\n').slice(0, 14).map((ln, j) =>
+                html`<${Text} key=${j} color=${diffLineColor(ln)} wrap="truncate-end">    ${ln || ' '}</>`)}
+            <//>
+          `)}
         <//>
       ` : null}
       ${m.edited && m.edited.length ? html`
@@ -342,7 +366,8 @@ export function App({ model, cwd }) {
       // repeated 'using run_command…' doesn't spam the transcript).
       const steps = stepsRef.current.filter((s, i, a) => s && s !== a[i - 1]);
       add('rhea', r.text || '(no output)',
-        { status: r.status, edited: r.edited || [], secs, steps, doneVerb: pick(DONE_VERBS) });
+        { status: r.status, edited: r.edited || [], edits: r.edits || [],
+          secs, steps, doneVerb: pick(DONE_VERBS) });
       if (r.edited && r.edited.length)   // accumulate for the status bar's edit count
         setEdited((e) => [...new Set([...e, ...r.edited])]);
       setPlanPending(!!planMode);        // a plan-mode reply awaits approval

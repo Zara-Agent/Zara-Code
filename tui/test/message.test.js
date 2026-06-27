@@ -24,3 +24,20 @@ test('a rhea reply with no steps still renders the prose', () => {
   const out = render(React.createElement(Message, { m })).lastFrame();
   assert.match(out, /Hello!/);
 });
+
+test('a rhea reply renders each edit with a diff and ±counts', () => {
+  const m = {
+    role: 'rhea', text: 'updated the config',
+    edits: [{
+      path: '/home/x/proj/core/config.py', kind: 'edit_file', added: 2, removed: 1,
+      diff: '--- a/config.py\n+++ b/config.py\n@@ -1 +1,2 @@\n-x = 1\n+x = 2\n+y = 3',
+    }],
+    secs: 5, doneVerb: 'Crunched',
+  };
+  const out = render(React.createElement(Message, { m })).lastFrame();
+  assert.match(out, /Update/);          // edit verb
+  assert.match(out, /config\.py/);      // the file
+  assert.match(out, /\+2/);             // added count
+  assert.match(out, /-1/);              // removed count
+  assert.match(out, /x = 2/);           // a diff line
+});

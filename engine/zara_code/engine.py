@@ -307,6 +307,8 @@ class Engine:
         self._auto_approve = False
         self._declined_paths = set()
         _notify("stream.status", {"state": "working", "text": "thinking…"})
+        import time as _time
+        _t0 = _time.time()          # cutoff for collecting THIS turn's edit diffs
         # Live step stream: the coding agent calls this for every action it
         # takes ("reading X…", "edited Y", "ran pytest"). Forward each as a
         # stream.step notification so the TUI can show Rhea working in realtime.
@@ -335,7 +337,8 @@ class Engine:
         if len(self.history) > self._history_cap:
             self.history = self.history[-self._history_cap:]
         self._save_session()        # persist so /resume can restore it
-        return {"text": text, "status": status, "edited": files}
+        return {"text": text, "status": status, "edited": files,
+                "edits": self._turn_edits(_t0)}   # per-file diffs for the TUI
 
     def reset(self, params: dict) -> dict:
         """Clear the conversation memory (TUI /clear). Rhea starts fresh."""
@@ -444,6 +447,52 @@ class Engine:
             return None
         cands.sort(key=lambda r: r.get("ts", 0), reverse=True)
         return cands[0]
+
+    def _turn_edits(self, since_ts: float) -> list[dict]:
+        """Per-file diffs for edits made since `since_ts` (one turn). Net change
+        per file: earliest backup (pre-turn original) vs current content — so the
+        TUI can show every edit with a diff + ±counts, Claude-Code style."""
+        import difflib
+        from pathlib import Path
+        try:
+            log = self._mutation_log()
+            recs = [r for r in log.recent(limit=80)
+                    if r.get("ts", 0) >= since_ts and r.get("success")
+                    and r.get("kind") in ("edit_file", "write_file", "delete_file")]
+        except Exception:  # noqa: BLE001
+            return []
+        first_backup: dict[str, str] = {}
+        kind_of: dict[str, str] = {}
+        for r in sorted(recs, key=lambda r: r.get("ts", 0)):
+            p = r.get("path", "")
+            if not p:
+                continue
+            first_backup.setdefault(p, r.get("backup"))
+            kind_of[p] = r.get("kind", "edit_file")
+        out = []
+        for p, backup in first_backup.items():
+            try:
+                old = (Path(backup).read_text(encoding="utf-8", errors="replace")
+                       if backup and Path(backup).exists() else "")
+            except OSError:
+                old = ""
+            try:
+                new = (Path(p).read_text(encoding="utf-8", errors="replace")
+                       if Path(p).exists() else "")
+            except OSError:
+                new = ""
+            if old == new:
+                continue
+            diff = list(difflib.unified_diff(
+                old.splitlines(), new.splitlines(),
+                fromfile="a/" + os.path.basename(p),
+                tofile="b/" + os.path.basename(p), lineterm=""))
+            added = sum(1 for ln in diff if ln.startswith("+") and not ln.startswith("+++"))
+            removed = sum(1 for ln in diff if ln.startswith("-") and not ln.startswith("---"))
+            out.append({"path": p, "kind": kind_of.get(p, "edit_file"),
+                        "added": added, "removed": removed,
+                        "diff": "\n".join(diff[:60])})
+        return out
 
     def edit_undo(self, params: dict) -> dict:
         """Revert Rhea's most recent file edit (TUI /undo). Captures the current
