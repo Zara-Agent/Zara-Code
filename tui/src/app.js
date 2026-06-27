@@ -97,11 +97,13 @@ export function Message({ m }) {
 // Shows the target path + a colored unified diff and the y/a/n choices.
 export function ConfirmPanel({ c, maxLines = 24 }) {
   const isCmd = c.kind === 'command' || c.tool === 'run_command';
+  const isDel = c.tool === 'delete_file';
   const all = String(c.preview || '').split('\n');
   const lines = all.slice(0, maxLines);
   const clipped = all.length - lines.length;
   const colorFor = (ln) => {
     if (isCmd) return AMBER;
+    if (isDel) return ERR;
     if (ln.startsWith('+') && !ln.startsWith('+++')) return OK;
     if (ln.startsWith('-') && !ln.startsWith('---')) return ERR;
     if (ln.startsWith('@@')) return USER;
@@ -110,11 +112,15 @@ export function ConfirmPanel({ c, maxLines = 24 }) {
   const prog = isCmd ? String(c.path || '').trim().split(/\s+/)[0] : '';
   const footer = isCmd
     ? `[y] run once   [a] always allow ${prog || 'this'}   [n] deny   (esc denies)`
+    : isDel
+    ? '[y] delete   [a] delete all   [n] keep   (esc keeps)'
     : '[y] apply   [a] apply all   [n] skip   (esc skips)';
   return html`
     <${Box} flexDirection="column" marginY=${1} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
       ${isCmd
         ? html`<${Text} color=${AMBER} bold>⌘ run command?</>`
+        : isDel
+        ? html`<${Text} color=${AMBER} bold>🗑  delete file → <${Text} color=${ERR}>${short(c.path || '?')}</>?</>`
         : html`<${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>`}
       <${Box} flexDirection="column" marginY=${1}>
         ${lines.map((ln, i) => html`<${Text} key=${i} color=${colorFor(ln)} wrap="truncate-end">${ln || ' '}</>`)}
@@ -228,12 +234,15 @@ export function App({ model, cwd }) {
       else if (low === 'n' || key.escape) decision = 'no';
       if (decision) {
         const isCmd = confirm.kind === 'command' || confirm.tool === 'run_command';
+        const isDel = confirm.tool === 'delete_file';
         engineRef.current?.confirmRespond(confirm.id, decision);
         const noun = isCmd ? `$ ${confirm.path}` : short(confirm.path || '?');
-        const verb = decision === 'no' ? (isCmd ? 'denied' : 'skipped')
-          : decision === 'always' ? (isCmd ? 'always-allow (saved)' : 'apply-all') : (isCmd ? 'ran' : 'applied');
+        const verb = decision === 'no' ? (isCmd ? 'denied' : isDel ? 'kept' : 'skipped')
+          : decision === 'always' ? (isCmd ? 'always-allow (saved)' : isDel ? 'delete-all' : 'apply-all')
+          : (isCmd ? 'ran' : isDel ? 'deleted' : 'applied');
         add('sys', `${verb} → ${noun}`);
-        if (decision !== 'no' && !isCmd && confirm.path) {   // count it for the status bar
+        // Count edits toward the status bar — but a delete isn't an edited file.
+        if (decision !== 'no' && !isCmd && !isDel && confirm.path) {
           const p = confirm.path;
           setEdited((e) => (e.includes(p) ? e : [...e, p]));
         }
@@ -394,6 +403,7 @@ export function App({ model, cwd }) {
             focus=${!confirm}
             placeholder=${confirm ? (confirm.kind === 'command' || confirm.tool === 'run_command'
                 ? '[y] run · [a] always · [n] deny'
+                : confirm.tool === 'delete_file' ? '[y] delete · [a] delete all · [n] keep'
                 : '[y] apply · [a] apply all · [n] skip')
               : planPending ? '⏎ approve & execute the plan — or type a new task'
               : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
