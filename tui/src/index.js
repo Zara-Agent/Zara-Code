@@ -16,8 +16,11 @@ const cwd = opt('--cwd', process.cwd());
 
 // Full-screen: switch to the alternate screen buffer (like vim / opencode) so
 // the fixed banner/body/sidebar/input/status layout owns the whole terminal and
-// restores the user's scrollback on exit. Clear + home before the first frame.
-const ENTER_ALT = '\x1b[?1049h\x1b[2J\x1b[H';
+// restores the user's scrollback on exit. We enter the alt buffer, then clear
+// BOTH the screen (2J) and the scrollback (3J) and home the cursor — without
+// 3J some terminals leave the prior scrollback faintly visible behind the
+// (un-backgrounded) gaps in the layout.
+const ENTER_ALT = '\x1b[?1049h\x1b[2J\x1b[3J\x1b[H';
 const LEAVE_ALT = '\x1b[?1049l';
 let restored = false;
 const restore = () => {

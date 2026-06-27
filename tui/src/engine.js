@@ -89,6 +89,8 @@ export class Engine extends EventEmitter {
   // Answer a confirm.request (decision: 'yes' | 'no' | 'always'). Fire-and-
   // forget — the engine resolves the awaiting write; we don't block the UI.
   confirmRespond(id, decision) { this._call('confirm.respond', { id, decision }).catch(() => {}); }
+  // Clear Rhea's conversation memory (paired with the TUI /clear).
+  reset() { return this._call('chat.reset', {}).catch(() => {}); }
   async shutdown() {
     try { await this._call('shutdown', {}); } catch { /* ignore */ }
     try { this.proc.kill(); } catch { /* ignore */ }

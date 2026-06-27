@@ -97,6 +97,12 @@ class Engine:
         self._declined_paths: set[str] = set()
         self._confirm_id = 0
         self._auto_approve = False
+        # Multi-turn memory: a clean (role, text) transcript of prior turns,
+        # rehydrated into Rhea each turn so she remembers the conversation
+        # ("search the codebase" → "now improve it"). Internal verify/nudge
+        # turns are NOT recorded here — only the user msg + final reply.
+        self.history: list[tuple[str, str]] = []
+        self._history_cap = 24          # ~12 turns; Session trims further
 
     async def session_start(self, params: dict) -> dict:
         self.model = params.get("model") or self.model
@@ -198,12 +204,25 @@ class Engine:
         result = await self.rhea.run_task(
             message,
             context={"gateway": self.gateway, "on_progress": _on_progress,
-                     "model": self.model, "confirm": self.confirm},
+                     "model": self.model, "confirm": self.confirm,
+                     "history": list(self.history)},
             chat_id=0)
         text = (getattr(result, "output", None) or "").strip()
         files = list(getattr(result, "files", None) or [])
         status = getattr(result, "status", "success")
+        # Record this turn so the next one has context. Keep it clean: the
+        # user's message + Rhea's final reply only (no internal nudges).
+        self.history.append(("user", message))
+        if text:
+            self.history.append(("assistant", text))
+        if len(self.history) > self._history_cap:
+            self.history = self.history[-self._history_cap:]
         return {"text": text, "status": status, "edited": files}
+
+    def reset(self, params: dict) -> dict:
+        """Clear the conversation memory (TUI /clear). Rhea starts fresh."""
+        self.history = []
+        return {"ok": True}
 
 
 # ── dispatch loop ─────────────────────────────────────────────────────────────
@@ -220,6 +239,8 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, engine.set_model(params))
         elif method == "confirm.respond":
             _result(req_id, engine.confirm_respond(params))
+        elif method == "chat.reset":
+            _result(req_id, engine.reset(params))
         elif method == "ping":
             _result(req_id, {"pong": True})
         elif method == "shutdown":
