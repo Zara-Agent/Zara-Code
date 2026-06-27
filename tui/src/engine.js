@@ -96,6 +96,15 @@ export class Engine extends EventEmitter {
   // Persisted "always allow" command rules for this project.
   listPerms() { return this._call('permissions.list', {}); }
   clearPerms(program) { return this._call('permissions.clear', program ? { program } : {}); }
+  // Slash-command RPCs (TUI /diff /commit /log /undo /redo /compact /context /tools).
+  gitDiff() { return this._call('git.diff', {}); }
+  gitCommit(message) { return this._call('git.commit', { message }); }
+  gitLog() { return this._call('git.log', {}); }
+  undo() { return this._call('edit.undo', {}); }
+  redo() { return this._call('edit.redo', {}); }
+  compact() { return this._call('chat.compact', {}); }
+  context() { return this._call('chat.context', {}); }
+  tools() { return this._call('session.tools', {}); }
   async shutdown() {
     try { await this._call('shutdown', {}); } catch { /* ignore */ }
     try { this.proc.kill(); } catch { /* ignore */ }

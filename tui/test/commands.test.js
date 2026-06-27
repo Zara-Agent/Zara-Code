@@ -1,0 +1,120 @@
+// commands.test.js — the slash-command registry is pure (no Ink): dispatch()
+// takes an input string + a ctx bag and either runs a command or reports an
+// unknown one. We drive it with a fake ctx that records add() calls and a fake
+// engine that records RPC calls. Run: `node --test` from tui/.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { dispatch, COMMANDS } from '../src/commands.js';
+
+function mkCtx(over = {}) {
+  const added = [];
+  const calls = [];
+  const engine = new Proxy({}, {
+    get: (_t, m) => (...a) => { calls.push([m, ...a]); return Promise.resolve(over.ret?.[m] ?? {}); },
+  });
+  return {
+    ctx: {
+      args: [],
+      engine,
+      session: { model: 'qwen2.5-coder:latest', cwd: '/home/x/proj' },
+      mode: 'normal',
+      edited: ['a.py'],
+      messages: [{ role: 'user', text: 'hi' }, { role: 'rhea', text: 'yo' }],
+      lastTask: 'add a test',
+      lastReply: 'done',
+      add: (role, text) => added.push([role, text]),
+      setMessages: () => {}, setEdited: () => {}, setTodos: () => {},
+      setMode: (m) => { added.push(['_mode', m]); },
+      setPlanPending: () => {},
+      runTask: (msg) => { calls.push(['runTask', msg]); },
+      exit: () => { calls.push(['exit']); },
+      ...over.ctx,
+    },
+    added, calls,
+  };
+}
+
+test('unknown command reports an error', () => {
+  const { ctx, added } = mkCtx();
+  dispatch('/nope', ctx);
+  assert.equal(added[0][0], 'error');
+  assert.match(added[0][1], /unknown command: \/nope/);
+});
+
+test('/help lists every registered command', () => {
+  const { ctx, added } = mkCtx();
+  dispatch('/help', ctx);
+  const text = added.map((a) => a[1]).join('\n');
+  for (const name of ['diff', 'commit', 'undo', 'compact', 'status', 'plan', 'tools'])
+    assert.match(text, new RegExp(`/${name}`), `help should mention /${name}`);
+});
+
+test('/status shows model, mode and cwd', () => {
+  const { ctx, added } = mkCtx();
+  dispatch('/status', ctx);
+  const text = added.map((a) => a[1]).join(' ');
+  assert.match(text, /qwen2\.5-coder/);
+  assert.match(text, /normal/);
+  assert.match(text, /proj/);
+});
+
+test('/plan toggles plan mode on and back off', () => {
+  const a = mkCtx();
+  dispatch('/plan', a.ctx);
+  assert.deepEqual(a.added.find((x) => x[0] === '_mode'), ['_mode', 'plan']);
+  const b = mkCtx({ ctx: { mode: 'plan' } });
+  dispatch('/plan', b.ctx);
+  assert.deepEqual(b.added.find((x) => x[0] === '_mode'), ['_mode', 'normal']);
+});
+
+test('/diff calls engine.gitDiff and prints the result', async () => {
+  const { ctx, calls, added } = mkCtx({ ret: { gitDiff: { repo: true, text: '+added line' } } });
+  await dispatch('/diff', ctx);
+  assert.ok(calls.find((c) => c[0] === 'gitDiff'));
+  assert.match(added.map((a) => a[1]).join('\n'), /\+added line/);
+});
+
+test('/commit forwards the message to engine.gitCommit', async () => {
+  const { ctx, calls } = mkCtx({ ret: { gitCommit: { ok: true, hash: 'abc1234', subject: 'fix bug' } } });
+  await dispatch('/commit fix bug', ctx);
+  const call = calls.find((c) => c[0] === 'gitCommit');
+  assert.ok(call);
+  assert.equal(call[1], 'fix bug');   // commands pass a plain message string
+});
+
+test('/undo calls engine.undo', async () => {
+  const { ctx, calls } = mkCtx({ ret: { undo: { ok: true, text: 'reverted a.py' } } });
+  await dispatch('/undo', ctx);
+  assert.ok(calls.find((c) => c[0] === 'undo'));
+});
+
+test('/tools lists Rhea tools from the engine', async () => {
+  const { ctx, calls, added } = mkCtx({ ret: { tools: { tools: [{ name: 'edit_file', desc: 'edit' }] } } });
+  await dispatch('/tools', ctx);
+  assert.ok(calls.find((c) => c[0] === 'tools'));
+  assert.match(added.map((a) => a[1]).join('\n'), /edit_file/);
+});
+
+test('/retry re-runs the last task', () => {
+  const { ctx, calls } = mkCtx();
+  dispatch('/retry', ctx);
+  assert.deepEqual(calls.find((c) => c[0] === 'runTask'), ['runTask', 'add a test']);
+});
+
+test('/context asks the engine for context', async () => {
+  const { ctx, calls } = mkCtx({ ret: { context: { turns: 4, approx_tokens: 100, summary: 'x' } } });
+  await dispatch('/context', ctx);
+  assert.ok(calls.find((c) => c[0] === 'context'));
+});
+
+test('/q is an alias that exits', () => {
+  const { ctx, calls } = mkCtx();
+  dispatch('/q', ctx);
+  assert.ok(calls.find((c) => c[0] === 'exit'));
+});
+
+test('/copy with no last reply says nothing to copy', () => {
+  const { ctx, added } = mkCtx({ ctx: { lastReply: null } });
+  dispatch('/copy', ctx);
+  assert.match(added.map((a) => a[1]).join(' '), /nothing to copy/i);
+});

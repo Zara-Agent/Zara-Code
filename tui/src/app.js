@@ -9,6 +9,7 @@ import Spinner from 'ink-spinner';
 import os from 'node:os';
 import htm from 'htm';
 import { Engine } from './engine.js';
+import { dispatch } from './commands.js';
 
 const html = htm.bind(React.createElement);
 
@@ -203,6 +204,8 @@ export function App({ model, cwd }) {
   const [rows, setRows] = useState((stdout && stdout.rows) || 24);  // viewport height
   const engineRef = useRef(null);
   const startRef = useRef(0);
+  const lastTaskRef = useRef(null);    // last task submitted (for /retry)
+  const lastReplyRef = useRef(null);   // Rhea's last reply text (for /copy)
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
 
@@ -299,47 +302,22 @@ export function App({ model, cwd }) {
     return () => clearInterval(id);
   }, [busy, session]);
 
-  const handleSlash = (cmd) => {
-    const [name, ...rest] = cmd.slice(1).split(' ');
-    if (name === 'quit' || name === 'exit' || name === 'q') { engineRef.current?.shutdown(); exit(); return true; }
-    if (name === 'clear') { setMessages([]); setEdited([]); setTodos([]); engineRef.current?.reset(); add('sys', 'cleared — Rhea forgot the conversation'); return true; }
-    if (name === 'model') {
-      const tag = rest.join(' ').trim();
-      if (!tag) { add('sys', `model: ${session ? session.model : '?'}  ·  usage: /model <tag> (e.g. kimi-k2.5:cloud, qwen2.5-coder:latest)`); return true; }
-      add('sys', `switching model → ${tag}…`);
-      engineRef.current?.setModel(tag)
-        .then((r) => { setSession((s) => ({ ...s, model: r.model })); add('sys', `model is now ${r.model} (applies to your next task)`); })
-        .catch((e) => add('error', `model switch failed: ${e.message}`));
-      return true;
-    }
-    if (name === 'allow') {
-      const arg = rest.join(' ').trim();
-      if (arg === 'clear' || arg.startsWith('clear ')) {
-        const prog = arg.slice(5).trim();
-        engineRef.current?.clearPerms(prog)
-          .then((r) => add('sys', `${prog ? `revoked ${prog}` : 'cleared all rules'} · always-allow now: ${(r.allow_cmds || []).join(', ') || '(none)'}`))
-          .catch((e) => add('error', `allow clear failed: ${e.message}`));
-      } else {
-        engineRef.current?.listPerms()
-          .then((r) => add('sys', `always-allow (this project): ${(r.allow_cmds || []).join(', ') || '(none)'}  ·  /allow clear [prog] to revoke`))
-          .catch((e) => add('error', `allow failed: ${e.message}`));
-      }
-      return true;
-    }
-    if (name === 'help') {
-      add('sys', 'commands:  /model <tag>  ·  /allow [clear [prog]]  ·  /clear  ·  /quit');
-      add('sys', 'keys:  shift+tab cycles permission mode (normal · auto-edits · plan · bypass)  ·  esc interrupts');
-      add('sys', 'confirms:  [y] once  ·  [a] always (persists per project)  ·  [n] deny   ·   plan ready: ⏎ on empty prompt = approve & execute');
-      return true;
-    }
-    add('error', `unknown command: /${name}`);
-    return true;
-  };
+  // Slash commands live in the registry (commands.js). handleSlash is a thin
+  // adapter: hand the registry a ctx bag of the engine + state setters it needs.
+  const handleSlash = (cmd) => dispatch(cmd, {
+    engine: engineRef.current,
+    session, mode, edited, messages,
+    lastTask: lastTaskRef.current,
+    lastReply: lastReplyRef.current,
+    add, setMessages, setEdited, setTodos, setSession, setMode,
+    setPlanPending, runTask, exit,
+  });
 
   // Send a task to Rhea. `planMode` is captured so we know whether the reply
   // is a plan awaiting approval.
   const runTask = async (msg, planMode) => {
     add('user', msg);
+    lastTaskRef.current = msg;          // remember for /retry
     setSteps([]);
     setTodos([]);          // fresh checklist per task; the turn repopulates it
     setBusy(true);
@@ -347,6 +325,7 @@ export function App({ model, cwd }) {
     try {
       const r = await engineRef.current.send(msg);
       const secs = Math.floor((Date.now() - startRef.current) / 1000);
+      lastReplyRef.current = r.text || '';   // remember for /copy
       add('rhea', r.text || '(no output)',
         { status: r.status, edited: r.edited || [], secs, doneVerb: pick(DONE_VERBS) });
       if (r.edited && r.edited.length)   // accumulate for the status bar's edit count

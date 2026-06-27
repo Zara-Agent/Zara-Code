@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import traceback
 
@@ -118,6 +119,10 @@ class Engine:
         # turns are NOT recorded here — only the user msg + final reply.
         self.history: list[tuple[str, str]] = []
         self._history_cap = 24          # ~12 turns; Session trims further
+        # Redo stack for /undo → /redo: each /undo captures the reverted file's
+        # post-edit content (path, bytes) so /redo can write it back. In-memory
+        # only — not persisted across engine restarts.
+        self._redo: list[tuple[str, bytes]] = []
 
     async def session_start(self, params: dict) -> dict:
         self.model = params.get("model") or self.model
@@ -332,6 +337,175 @@ class Engine:
         self.history = []
         return {"ok": True}
 
+    # ── git RPCs (TUI /diff, /commit, /log) ────────────────────────────────────
+    def _is_git_repo(self) -> bool:
+        r = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"],
+                           cwd=self.cwd, capture_output=True, text=True)
+        return r.returncode == 0 and r.stdout.strip() == "true"
+
+    def git_diff(self, params: dict) -> dict:
+        """`git status -s` + `git diff` in the session cwd (TUI /diff)."""
+        if not self._is_git_repo():
+            return {"repo": False, "text": "(not a git repository)"}
+        status = subprocess.run(["git", "status", "-s"], cwd=self.cwd,
+                                capture_output=True, text=True).stdout
+        diff = subprocess.run(["git", "diff"], cwd=self.cwd,
+                              capture_output=True, text=True).stdout
+        parts = [p.rstrip() for p in (status, diff) if p.strip()]
+        return {"repo": True, "text": "\n".join(parts) or "(working tree clean)"}
+
+    def git_commit(self, params: dict) -> dict:
+        """Stage everything and commit (TUI /commit [msg])."""
+        if not self._is_git_repo():
+            return {"ok": False, "text": "(not a git repository)"}
+        msg = (params.get("message") or "").strip() or "zara-code: snapshot"
+        subprocess.run(["git", "add", "-A"], cwd=self.cwd,
+                       capture_output=True, text=True)
+        if subprocess.run(["git", "diff", "--cached", "--quiet"],
+                          cwd=self.cwd).returncode == 0:
+            return {"ok": False, "text": "nothing to commit (working tree clean)"}
+        c = subprocess.run(["git", "commit", "-m", msg], cwd=self.cwd,
+                           capture_output=True, text=True)
+        if c.returncode != 0:
+            return {"ok": False, "text": (c.stderr or c.stdout).strip()}
+        h = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.cwd,
+                           capture_output=True, text=True).stdout.strip()
+        return {"ok": True, "hash": h, "subject": msg}
+
+    def git_log(self, params: dict) -> dict:
+        """Recent commits, newest first (TUI /log)."""
+        if not self._is_git_repo():
+            return {"repo": False, "text": "(not a git repository)"}
+        n = int(params.get("n") or 10)
+        out = subprocess.run(["git", "log", f"-{n}", "--oneline"], cwd=self.cwd,
+                             capture_output=True, text=True).stdout
+        return {"repo": True, "text": out.rstrip() or "(no commits yet)"}
+
+    # ── edit undo/redo (TUI /undo, /redo) ──────────────────────────────────────
+    def _mutation_log(self):
+        """The same append-only mutation log the gateway's edit tools write to.
+        Falls back to AGENT_DATA_DIR/mutations.jsonl when no gateway is built."""
+        from gateway.mutation import MutationLog
+        if self.gateway is not None and getattr(self.gateway, "mutation_log", None):
+            return self.gateway.mutation_log
+        data_dir = os.environ.get(
+            "AGENT_DATA_DIR", os.path.expanduser("~/.zara-code/agent_data"))
+        return MutationLog(os.path.join(data_dir, "mutations.jsonl"))
+
+    @staticmethod
+    def _last_undoable(log) -> dict | None:
+        """Newest successful file mutation that still has a backup on disk —
+        skipping rollback records (so repeated /undo walks back, not in circles)."""
+        from pathlib import Path
+        cands = []
+        for rec in log.recent(limit=1000):
+            if str(rec.get("kind", "")).startswith("rollback"):
+                continue
+            if not rec.get("success"):
+                continue
+            backup = rec.get("backup")
+            if not backup or not Path(backup).exists():
+                continue
+            cands.append(rec)
+        if not cands:
+            return None
+        cands.sort(key=lambda r: r.get("ts", 0), reverse=True)
+        return cands[0]
+
+    def edit_undo(self, params: dict) -> dict:
+        """Revert Rhea's most recent file edit (TUI /undo). Captures the current
+        content first so /redo can re-apply it."""
+        from pathlib import Path
+        from gateway.mutation import rollback_to_backup
+        log = self._mutation_log()
+        rec = self._last_undoable(log)
+        if rec is None:
+            return {"ok": False, "text": "nothing to undo"}
+        target = rec["path"]
+        try:
+            current = Path(target).read_bytes() if Path(target).exists() else b""
+        except OSError:
+            current = b""
+        ok, msg = rollback_to_backup(
+            target, log, actor="zara-code", summary="TUI /undo")
+        if not ok:
+            return {"ok": False, "text": msg}
+        self._redo.append((target, current))
+        return {"ok": True, "path": target,
+                "text": f"reverted {os.path.basename(target)}"}
+
+    def edit_redo(self, params: dict) -> dict:
+        """Re-apply the edit /undo just reverted (TUI /redo)."""
+        from pathlib import Path
+        from gateway.mutation import apply_full_write
+        if not self._redo:
+            return {"ok": False, "text": "nothing to redo"}
+        target, content = self._redo.pop()
+        ok, msg = apply_full_write(
+            Path(target), content.decode("utf-8", "replace"),
+            log=self._mutation_log(), actor="zara-code", summary="TUI /redo")
+        if not ok:
+            self._redo.append((target, content))   # leave the stack intact
+            return {"ok": False, "text": msg}
+        return {"ok": True, "path": target,
+                "text": f"re-applied {os.path.basename(target)}"}
+
+    # ── context inspection + compaction (TUI /context, /compact) ───────────────
+    def chat_context(self, params: dict) -> dict:
+        """What Rhea is currently holding: turn count, a rough token estimate,
+        and the most recent task (TUI /context)."""
+        turns = len(self.history)
+        chars = sum(len(t) for _, t in self.history)
+        last_user = next((t for r, t in reversed(self.history) if r == "user"), "")
+        summary = (last_user[:80] + "…") if len(last_user) > 80 else last_user
+        return {"turns": turns, "approx_tokens": chars // 4,
+                "summary": summary or "(empty)"}
+
+    async def _summarize(self, turns: list[tuple[str, str]]) -> str:
+        """A compact digest of older turns — model-written when a gateway is up,
+        else a mechanical marker (deterministic, no model)."""
+        if self.gateway is not None and getattr(self.gateway, "llm", None):
+            joined = "\n".join(f"{r}: {t}" for r, t in turns)
+            try:
+                msgs = [
+                    {"role": "system", "content": "Summarize this coding "
+                     "conversation in 2-3 sentences. Keep decisions, file names, "
+                     "and open threads. Be terse."},
+                    {"role": "user", "content": joined},
+                ]
+                out = await self.gateway.llm(msgs)
+                text = (out if isinstance(out, str) else getattr(out, "content", "")) or ""
+                if text.strip():
+                    return text.strip()
+            except Exception:  # noqa: BLE001 — fall back to the mechanical digest
+                pass
+        return f"[earlier conversation summarized: {len(turns)} messages]"
+
+    async def chat_compact(self, params: dict) -> dict:
+        """Collapse older history into a summary, keeping the last `keep`
+        messages verbatim (TUI /compact). Fights context bloat / 'forgot the
+        conversation'."""
+        before = len(self.history)
+        keep = int(params.get("keep") or 6)
+        if before <= keep:
+            return {"before": before, "after": before, "summary": "", "changed": False}
+        older, recent = self.history[:-keep], self.history[-keep:]
+        summary = await self._summarize(older)
+        self.history = ([("assistant", summary)] if summary else []) + recent
+        return {"before": before, "after": len(self.history),
+                "summary": summary, "changed": True}
+
+    def session_tools(self, params: dict) -> dict:
+        """Rhea's registered tools + a one-line description each (TUI /tools)."""
+        from agents.coding_agent import _CODING_TOOLS
+        reg = getattr(self.gateway, "skills", {}) if self.gateway is not None else {}
+        tools = []
+        for name in _CODING_TOOLS:
+            skill = reg.get(name) if isinstance(reg, dict) else None
+            desc = (getattr(skill, "description", "") or getattr(skill, "desc", "")) if skill else ""
+            tools.append({"name": name, "desc": desc})
+        return {"tools": tools}
+
 
 # ── dispatch loop ─────────────────────────────────────────────────────────────
 async def _dispatch(engine: Engine, msg: dict) -> None:
@@ -355,6 +529,22 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, engine.confirm_respond(params))
         elif method == "chat.reset":
             _result(req_id, engine.reset(params))
+        elif method == "git.diff":
+            _result(req_id, engine.git_diff(params))
+        elif method == "git.commit":
+            _result(req_id, engine.git_commit(params))
+        elif method == "git.log":
+            _result(req_id, engine.git_log(params))
+        elif method == "edit.undo":
+            _result(req_id, engine.edit_undo(params))
+        elif method == "edit.redo":
+            _result(req_id, engine.edit_redo(params))
+        elif method == "chat.context":
+            _result(req_id, engine.chat_context(params))
+        elif method == "chat.compact":
+            _result(req_id, await engine.chat_compact(params))
+        elif method == "session.tools":
+            _result(req_id, engine.session_tools(params))
         elif method == "ping":
             _result(req_id, {"pong": True})
         elif method == "shutdown":
