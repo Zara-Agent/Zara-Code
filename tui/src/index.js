@@ -16,4 +16,9 @@ const opt = (name, def) => {
 const model = opt('--model', process.env.ZARA_CODE_MODEL || undefined);
 const cwd = opt('--cwd', process.cwd());
 
+// One-time clear (scrollback + screen + home cursor) so the prior terminal
+// contents don't bleed faintly through the scrolling layout on launch. NOT the
+// alternate screen buffer — that ghosted scrollback through the layout gaps.
+process.stdout.write('\x1b[2J\x1b[3J\x1b[H');
+
 render(React.createElement(App, { model, cwd }));

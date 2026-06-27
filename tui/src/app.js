@@ -400,10 +400,10 @@ export function App({ model, cwd }) {
           ${steps.slice(-6).map((s, i) => html`<${Text} key=${i} color=${DIM}>  ⎿ ${s}</>`)}
           <${Box}>
             <${Text} color=${AMBER}><${Spinner} type="star" /> </>
-            ${session ? html`
+            ${session ? html`<${Box}>
               <${Text} color=${AMBER}>${verb}… </>
               <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
-            ` : html`<${Text} color=${DIM}>${status}</>`}
+            <//>` : html`<${Text} color=${DIM}>${status}</>`}
           <//>
         <//>
       ` : null}
