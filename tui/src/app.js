@@ -296,7 +296,7 @@ export function App({ model, cwd }) {
         engineRef.current?.confirmRespond(confirm.id, decision);
         const noun = isCmd ? `$ ${confirm.path}` : short(confirm.path || '?');
         const verb = decision === 'no' ? (isCmd ? 'denied' : 'skipped')
-          : decision === 'always' ? (isCmd ? 'always-allow' : 'apply-all') : (isCmd ? 'ran' : 'applied');
+          : decision === 'always' ? (isCmd ? 'always-allow (saved)' : 'apply-all') : (isCmd ? 'ran' : 'applied');
         add('sys', `${verb} → ${noun}`);
         if (decision !== 'no' && !isCmd && confirm.path) {   // record the diff in the sidebar
           const p = confirm.path, d = diffStats(confirm.preview);
@@ -357,10 +357,24 @@ export function App({ model, cwd }) {
         .catch((e) => add('error', `model switch failed: ${e.message}`));
       return true;
     }
+    if (name === 'allow') {
+      const arg = rest.join(' ').trim();
+      if (arg === 'clear' || arg.startsWith('clear ')) {
+        const prog = arg.slice(5).trim();
+        engineRef.current?.clearPerms(prog)
+          .then((r) => add('sys', `${prog ? `revoked ${prog}` : 'cleared all rules'} · always-allow now: ${(r.allow_cmds || []).join(', ') || '(none)'}`))
+          .catch((e) => add('error', `allow clear failed: ${e.message}`));
+      } else {
+        engineRef.current?.listPerms()
+          .then((r) => add('sys', `always-allow (this project): ${(r.allow_cmds || []).join(', ') || '(none)'}  ·  /allow clear [prog] to revoke`))
+          .catch((e) => add('error', `allow failed: ${e.message}`));
+      }
+      return true;
+    }
     if (name === 'help') {
-      add('sys', 'commands:  /model <tag>  ·  /clear  ·  /quit');
+      add('sys', 'commands:  /model <tag>  ·  /allow [clear [prog]]  ·  /clear  ·  /quit');
       add('sys', 'keys:  shift+tab cycles permission mode (normal · auto-edits · plan · bypass)  ·  esc interrupts');
-      add('sys', 'confirms:  [y] once  ·  [a] always  ·  [n] deny   ·   plan ready: ⏎ on empty prompt = approve & execute');
+      add('sys', 'confirms:  [y] once  ·  [a] always (persists per project)  ·  [n] deny   ·   plan ready: ⏎ on empty prompt = approve & execute');
       return true;
     }
     add('error', `unknown command: /${name}`);

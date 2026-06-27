@@ -20,7 +20,9 @@ async def ask(eng, name, target):
 
 
 async def main():
+    import tempfile
     eng = E.Engine()
+    eng._perms_path = tempfile.mktemp(suffix="-perms.json")   # don't touch real ~/.zara-code
 
     # set_mode validates.
     assert eng.set_mode({"mode": "bogus"})["mode"] == "normal"

@@ -104,9 +104,14 @@ class Engine:
         #   plan       — read-only: edits/commands are blocked, Rhea only plans
         #   bypass     — approve everything, no prompts (YOLO)
         self.mode = "normal"
-        # Sticky per-session "always allow" command programs (first token):
-        # e.g. once you allow `pytest`, future `pytest …` runs don't re-ask.
+        # Sticky "always allow" command programs (first token): e.g. once you
+        # allow `pytest`, future `pytest …` runs don't re-ask. Persisted to disk
+        # PER PROJECT (so allowing `rm` in one repo doesn't leak to another) and
+        # reloaded on session_start. The MODE is deliberately NOT persisted — a
+        # sticky `bypass` across launches would be a footgun.
         self.allow_cmds: set[str] = set()
+        self._perms_path = os.path.join(
+            os.path.expanduser("~/.zara-code"), "permissions.json")
         # Multi-turn memory: a clean (role, text) transcript of prior turns,
         # rehydrated into Rhea each turn so she remembers the conversation
         # ("search the codebase" → "now improve it"). Internal verify/nudge
@@ -126,6 +131,8 @@ class Engine:
         # set BEFORE the core imports below (safe_exec reads PROJECT_DIR at import
         # time). One project per engine process — the TUI spawns one per repo.
         os.environ["ZARA_PROJECT_DIR"] = self.cwd
+        # Load this project's persisted "always allow" command rules.
+        self.allow_cmds = set(self._load_project_allow())
 
         from gateway.gateway import Gateway, GatewayConfig, ollama_llm
         from agents.coding_agent import CodingAgent
@@ -165,6 +172,60 @@ class Engine:
         """The program a command runs — its first token (e.g. 'pytest')."""
         parts = (cmd or "").strip().split()
         return parts[0] if parts else ""
+
+    # ── persisted per-project allow-rules ─────────────────────────────────────
+    def _project_key(self) -> str:
+        try:
+            return os.path.realpath(self.cwd)
+        except Exception:  # noqa: BLE001
+            return self.cwd
+
+    def _read_perms(self) -> dict:
+        """The whole permissions file ({"projects": {path: {allow_cmds: [...]}}}).
+        Best-effort — a missing/corrupt file just means no saved rules."""
+        try:
+            with open(self._perms_path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (FileNotFoundError, ValueError, OSError):
+            return {}
+
+    def _load_project_allow(self) -> list:
+        proj = self._read_perms().get("projects", {}).get(self._project_key(), {})
+        cmds = proj.get("allow_cmds", []) if isinstance(proj, dict) else []
+        return [str(c) for c in cmds if c]
+
+    def _persist_allow(self) -> None:
+        """Write this project's allow_cmds back to disk (atomic). Other projects'
+        rules are preserved."""
+        data = self._read_perms()
+        projects = data.setdefault("projects", {})
+        if not isinstance(projects, dict):
+            projects = data["projects"] = {}
+        projects[self._project_key()] = {"allow_cmds": sorted(self.allow_cmds)}
+        try:
+            os.makedirs(os.path.dirname(self._perms_path), exist_ok=True)
+            tmp = self._perms_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, self._perms_path)
+        except OSError:
+            pass  # persistence is best-effort; the in-memory rule still holds
+
+    def list_perms(self, params: dict) -> dict:
+        """Return the active always-allow command programs for this project."""
+        return {"allow_cmds": sorted(self.allow_cmds), "project": self._project_key()}
+
+    def clear_perms(self, params: dict) -> dict:
+        """Revoke a specific allowed program (params['program']) or all of them,
+        in memory AND on disk."""
+        prog = (params.get("program") or "").strip()
+        if prog:
+            self.allow_cmds.discard(prog)
+        else:
+            self.allow_cmds = set()
+        self._persist_allow()
+        return {"allow_cmds": sorted(self.allow_cmds)}
 
     async def confirm(self, name: str, target: str, preview: str) -> bool:
         """Permission gate for a pending action (edit or run_command). Honors
@@ -214,6 +275,7 @@ class Engine:
                 prog = self._prog(target)
                 if prog:
                     self.allow_cmds.add(prog)
+                    self._persist_allow()      # remember across sessions
             else:
                 self._auto_approve = True
         else:
@@ -285,6 +347,10 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, engine.set_model(params))
         elif method == "session.set_mode":
             _result(req_id, engine.set_mode(params))
+        elif method == "permissions.list":
+            _result(req_id, engine.list_perms(params))
+        elif method == "permissions.clear":
+            _result(req_id, engine.clear_perms(params))
         elif method == "confirm.respond":
             _result(req_id, engine.confirm_respond(params))
         elif method == "chat.reset":
