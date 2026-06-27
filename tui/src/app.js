@@ -18,6 +18,11 @@ const DIM = '#9aa0b4';         // secondary text — light muted gray (readable,
 const USER = 'cyan';
 const OK = 'green';
 const ERR = 'red';
+// opencode-style status bar segments: colored-background "pills" along a
+// full-width bottom bar (help hint on the left, model badge on the right).
+const BAR_BG = '#2a2e3a';      // muted segment background (help / cwd)
+const BAR_FG = '#c8cdda';      // segment foreground on BAR_BG
+const MODEL_BG = '#454b5e';    // model badge background (a touch brighter)
 
 const short = (p) => p.replace(os.homedir(), '~');
 
@@ -77,6 +82,47 @@ export function Message({ m }) {
   `;
 }
 
+// A pending-write confirmation panel (Claude-Code's "apply this edit?" gate).
+// Shows the target path + a colored unified diff and the y/a/n choices.
+export function ConfirmPanel({ c }) {
+  const lines = String(c.preview || '').split('\n').slice(0, 24);
+  const colorFor = (ln) => {
+    if (ln.startsWith('+') && !ln.startsWith('+++')) return OK;
+    if (ln.startsWith('-') && !ln.startsWith('---')) return ERR;
+    if (ln.startsWith('@@')) return USER;
+    return DIM;
+  };
+  return html`
+    <${Box} flexDirection="column" marginY=${1} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
+      <${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>
+      <${Box} flexDirection="column" marginY=${1}>
+        ${lines.map((ln, i) => html`<${Text} key=${i} color=${colorFor(ln)}>${ln || ' '}</>`)}
+      <//>
+      <${Text} color=${DIM}>[y] apply   [a] apply all   [n] skip   (esc skips)</>
+    <//>
+  `;
+}
+
+// opencode-style bottom status bar: full-width, segmented. Left = help hint +
+// cwd; right = session edit count, live timer while busy, and the model badge.
+// Background-colored "pills" (like opencode's segments) rather than plain text.
+export function StatusBar({ session, model, cwd, edits, busy, elapsed }) {
+  const modelName = session ? session.model : (model || 'starting…');
+  return html`
+    <${Box} marginTop=${1} justifyContent="space-between">
+      <${Box}>
+        <${Text} backgroundColor=${BAR_BG} color=${BAR_FG} bold> /help </>
+        <${Text} color=${DIM}> ${short(session ? session.cwd : cwd)} </>
+      <//>
+      <${Box}>
+        ${edits > 0 ? html`<${Text} color=${OK}>✚ ${edits} edited  </>` : null}
+        ${busy ? html`<${Text} color=${DIM}>${elapsed}s · esc  </>` : null}
+        <${Text} backgroundColor=${MODEL_BG} color=${AMBER} bold> ${modelName} </>
+      <//>
+    <//>
+  `;
+}
+
 export function App({ model, cwd }) {
   const { exit } = useApp();
   const [messages, setMessages] = useState([]);
@@ -87,6 +133,8 @@ export function App({ model, cwd }) {
   const [session, setSession] = useState(null);
   const [elapsed, setElapsed] = useState(0);   // seconds on the current task
   const [verb, setVerb] = useState(WORKING_VERBS[0]);
+  const [confirm, setConfirm] = useState(null);   // pending write awaiting y/n/a
+  const [edited, setEdited] = useState([]);        // cumulative files touched (session)
   const engineRef = useRef(null);
   const startRef = useRef(0);
 
@@ -99,6 +147,7 @@ export function App({ model, cwd }) {
       if (method === 'stream.status') setStatus(params.text || 'working…');
       if (method === 'stream.step') setSteps((s) => [...s, params.text || '']);
       if (method === 'stream.error') add('error', params.message || 'error');
+      if (method === 'confirm.request') setConfirm(params);   // {id,tool,path,preview}
     });
     engine.start()
       .then((res) => { setSession(res); setBusy(false); setStatus('');
@@ -108,7 +157,21 @@ export function App({ model, cwd }) {
   }, []);
 
   useInput((inp, key) => {
-    if (key.ctrl && inp === 'c') { engineRef.current?.shutdown(); exit(); }
+    if (key.ctrl && inp === 'c') { engineRef.current?.shutdown(); exit(); return; }
+    // A pending write-confirm grabs input first: y apply · a apply-all · n/esc skip.
+    if (confirm) {
+      const low = (inp || '').toLowerCase();
+      let decision = null;
+      if (low === 'y') decision = 'yes';
+      else if (low === 'a') decision = 'always';
+      else if (low === 'n' || key.escape) decision = 'no';
+      if (decision) {
+        engineRef.current?.confirmRespond(confirm.id, decision);
+        add('sys', `${decision === 'no' ? 'skipped' : (decision === 'always' ? 'apply-all' : 'applied')} → ${short(confirm.path || '?')}`);
+        setConfirm(null);
+      }
+      return;
+    }
     // esc while Rhea is working = interrupt: abandon the turn, reset the engine.
     if (key.escape && busy && session) {
       const e = engineRef.current;
@@ -170,6 +233,8 @@ export function App({ model, cwd }) {
       const secs = Math.floor((Date.now() - startRef.current) / 1000);
       add('rhea', r.text || '(no output)',
         { status: r.status, edited: r.edited || [], secs, doneVerb: pick(DONE_VERBS) });
+      if (r.edited && r.edited.length)   // accumulate for the status bar's edit count
+        setEdited((e) => [...new Set([...e, ...r.edited])]);
     } catch (e) {
       if (e.message !== 'interrupted') add('error', e.message);  // esc handles its own UI
     } finally { setBusy(false); setStatus(''); setSteps([]); }
@@ -180,6 +245,8 @@ export function App({ model, cwd }) {
       <${Banner} session=${session} model=${model} cwd=${cwd} />
 
       ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
+
+      ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
 
       ${busy ? html`
         <${Box} flexDirection="column" marginTop=${1}>
@@ -201,11 +268,11 @@ export function App({ model, cwd }) {
             <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
               placeholder="describe a coding task…" />
           <//>
-          <${Box} paddingX=${1}>
-            <${Text} color=${DIM}>${session ? session.model : ''}  ·  ⏎ send  ·  /help  ·  ^C quit</>
-          <//>
         <//>
       `}
+
+      <${StatusBar} session=${session} model=${model} cwd=${cwd}
+        edits=${edited.length} busy=${busy} elapsed=${elapsed} />
     <//>
   `;
 }

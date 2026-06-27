@@ -88,6 +88,15 @@ class Engine:
         self.model = _CODE_MODEL
         self.cwd = os.getcwd()
         self.session_id = "zc-1"
+        # Confirm-before-write state. Each pending edit gets an id mapped to a
+        # Future the run_task coroutine awaits; the TUI answers via
+        # confirm.respond. "always" flips auto_approve so the rest of the turn
+        # applies without asking.
+        self._confirms: dict[int, asyncio.Future] = {}
+        self._confirm_paths: dict[int, str] = {}
+        self._declined_paths: set[str] = set()
+        self._confirm_id = 0
+        self._auto_approve = False
 
     async def session_start(self, params: dict) -> dict:
         self.model = params.get("model") or self.model
@@ -126,12 +135,60 @@ class Engine:
             os.environ["CODING_MODEL"] = m
         return {"model": self.model}
 
+    async def confirm(self, name: str, path: str, preview: str) -> bool:
+        """Ask the TUI to approve a pending file write. Emits a confirm.request
+        notification and awaits the matching confirm.respond. 'always' (set via
+        confirm_respond) makes the rest of the turn auto-approve. Resets per
+        turn in chat_send."""
+        if self._auto_approve:
+            return True
+        # Already said no to THIS file this turn? Don't re-ask — the model
+        # tends to re-attempt the same declined write until its retry guard
+        # trips. One decline = declined for the turn.
+        if path and path in self._declined_paths:
+            return False
+        self._confirm_id += 1
+        cid = self._confirm_id
+        fut: asyncio.Future = asyncio.get_event_loop().create_future()
+        self._confirms[cid] = fut
+        self._confirm_paths[cid] = path
+        _notify("confirm.request",
+                {"id": cid, "tool": name, "path": path, "preview": preview})
+        try:
+            return bool(await fut)
+        finally:
+            self._confirms.pop(cid, None)
+            self._confirm_paths.pop(cid, None)
+
+    def confirm_respond(self, params: dict) -> dict:
+        """Answer a confirm.request: decision is 'yes' | 'no' | 'always'.
+        'always' approves this one AND every remaining write this turn."""
+        cid = params.get("id")
+        decision = (params.get("decision") or "").strip().lower()
+        if decision in ("always", "all", "a"):
+            self._auto_approve = True
+            approve = True
+        else:
+            approve = decision in ("yes", "y", "approve", "apply", "true")
+        if not approve:
+            path = self._confirm_paths.get(cid)
+            if path:
+                self._declined_paths.add(path)   # don't re-ask this file this turn
+        fut = self._confirms.get(cid)
+        if fut is not None and not fut.done():
+            fut.set_result(approve)
+        return {"ok": True}
+
     async def chat_send(self, params: dict) -> dict:
         message = (params.get("message") or "").strip()
         if not message:
             return {"text": "", "status": "empty"}
         if self.rhea is None or self.gateway is None:
             await self.session_start({})
+        # Fresh approval state per turn — "always" and per-file declines
+        # shouldn't leak across tasks.
+        self._auto_approve = False
+        self._declined_paths = set()
         _notify("stream.status", {"state": "working", "text": "thinking…"})
         # Live step stream: the coding agent calls this for every action it
         # takes ("reading X…", "edited Y", "ran pytest"). Forward each as a
@@ -141,7 +198,7 @@ class Engine:
         result = await self.rhea.run_task(
             message,
             context={"gateway": self.gateway, "on_progress": _on_progress,
-                     "model": self.model},
+                     "model": self.model, "confirm": self.confirm},
             chat_id=0)
         text = (getattr(result, "output", None) or "").strip()
         files = list(getattr(result, "files", None) or [])
@@ -161,6 +218,8 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, await engine.chat_send(params))
         elif method == "session.set_model":
             _result(req_id, engine.set_model(params))
+        elif method == "confirm.respond":
+            _result(req_id, engine.confirm_respond(params))
         elif method == "ping":
             _result(req_id, {"pong": True})
         elif method == "shutdown":
@@ -186,6 +245,10 @@ async def main() -> None:
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    # Dispatch concurrently: a long chat.send must NOT block confirm.respond
+    # (the confirm-before-write round-trip happens WHILE chat.send awaits).
+    # Fire each request as a task; only shutdown ends the loop.
+    tasks: set[asyncio.Task] = set()
     while True:
         line = await reader.readline()
         if not line:
@@ -198,10 +261,12 @@ async def main() -> None:
         except json.JSONDecodeError:
             _notify("stream.error", {"message": f"bad json: {line[:120]}"})
             continue
-        try:
-            await _dispatch(engine, msg)
-        except SystemExit:
+        if msg.get("method") == "shutdown":
+            _result(msg.get("id"), {"ok": True})
             break
+        t = asyncio.ensure_future(_dispatch(engine, msg))
+        tasks.add(t)
+        t.add_done_callback(tasks.discard)
 
 
 if __name__ == "__main__":

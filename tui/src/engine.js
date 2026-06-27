@@ -86,6 +86,9 @@ export class Engine extends EventEmitter {
   start() { return this._call('session.start', { model: this.model, cwd: this.cwd }); }
   send(message) { return this._call('chat.send', { message }); }
   async setModel(tag) { const r = await this._call('session.set_model', { model: tag }); this.model = r.model; return r; }
+  // Answer a confirm.request (decision: 'yes' | 'no' | 'always'). Fire-and-
+  // forget — the engine resolves the awaiting write; we don't block the UI.
+  confirmRespond(id, decision) { this._call('confirm.respond', { id, decision }).catch(() => {}); }
   async shutdown() {
     try { await this._call('shutdown', {}); } catch { /* ignore */ }
     try { this.proc.kill(); } catch { /* ignore */ }
