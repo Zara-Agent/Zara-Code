@@ -4,7 +4,7 @@
 // engine that records RPC calls. Run: `node --test` from tui/.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dispatch, COMMANDS } from '../src/commands.js';
+import { dispatch, COMMANDS, matchCommands } from '../src/commands.js';
 
 function mkCtx(over = {}) {
   const added = [];
@@ -136,4 +136,20 @@ test('/resume with no saved session says so', async () => {
   const { ctx, added } = mkCtx({ ret: { resume: { ok: false, turns: [], text: 'no saved session for this project' } } });
   await dispatch('/resume', ctx);
   assert.match(added.map((a) => a[1]).join(' '), /no saved session/);
+});
+
+// ── slash-command autocomplete menu ───────────────────────────────────────────
+test('matchCommands lists everything on a bare "/"', () => {
+  assert.equal(matchCommands('/').length, COMMANDS.length);
+});
+
+test('matchCommands filters by name/alias prefix', () => {
+  const names = matchCommands('/re').map((c) => c.name);
+  assert.ok(names.includes('resume') && names.includes('retry') && names.includes('redo'));
+  assert.ok(!names.includes('diff'));
+});
+
+test('matchCommands closes once you are past the command name', () => {
+  assert.deepEqual(matchCommands('/diff '), []);   // typed a space → command chosen
+  assert.deepEqual(matchCommands('hello'), []);    // not a slash at all
 });

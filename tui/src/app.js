@@ -9,7 +9,7 @@ import Spinner from 'ink-spinner';
 import os from 'node:os';
 import htm from 'htm';
 import { Engine } from './engine.js';
-import { dispatch } from './commands.js';
+import { dispatch, matchCommands } from './commands.js';
 
 const html = htm.bind(React.createElement);
 
@@ -216,6 +216,33 @@ export function StatusBar({ session, model, cwd, edits, busy, elapsed, mode = 'n
   `;
 }
 
+// Slash-command autocomplete (Claude-Code style): type "/" and a filtered list
+// of commands pops up above the input. ↑/↓ move the highlight, Tab completes.
+export function CommandMenu({ matches, sel }) {
+  if (!matches || !matches.length) return null;
+  const N = 8;
+  // Window the list so the highlighted item is always visible (scrolls with ↑↓).
+  const start = matches.length > N
+    ? Math.min(Math.max(0, sel - Math.floor(N / 2)), matches.length - N) : 0;
+  const shown = matches.slice(start, start + N);
+  const hidden = matches.length - shown.length;
+  return html`
+    <${Box} flexDirection="column" borderStyle="round" borderColor=${DIM} paddingX=${1}>
+      ${shown.map((c, i) => {
+        const idx = start + i;
+        return html`
+        <${Box} key=${idx}>
+          <${Text} color=${idx === sel ? AMBER : USER} bold=${idx === sel}>${idx === sel ? '› ' : '  '}/${c.name}</>
+          <${Text} color=${DIM}>${c.args ? ' ' + c.args : ''}  — ${c.help}</>
+        <//>`;
+      })}
+      ${hidden > 0
+        ? html`<${Text} color=${DIM}>  …${hidden} more · ↑↓ select · ⇥ complete · ⏎ run</>`
+        : html`<${Text} color=${DIM}>  ↑↓ select · ⇥ complete · ⏎ run</>`}
+    <//>
+  `;
+}
+
 export function App({ model, cwd }) {
   const { exit } = useApp();
   const [messages, setMessages] = useState([]);
@@ -231,6 +258,7 @@ export function App({ model, cwd }) {
   const [mode, setMode] = useState('normal');      // permission mode (shift+tab)
   const [planPending, setPlanPending] = useState(false);  // a plan awaiting approval
   const [todos, setTodos] = useState([]);          // live task checklist (TodoWrite)
+  const [menuSel, setMenuSel] = useState(0);       // highlighted item in the slash menu
   const { stdout } = useStdout();
   const [rows, setRows] = useState((stdout && stdout.rows) || 24);  // viewport height
   const engineRef = useRef(null);
@@ -240,6 +268,12 @@ export function App({ model, cwd }) {
   const stepsRef = useRef([]);         // actions taken this task (persisted on the reply)
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
+
+  // The live slash-command menu: open while the prompt is a "/word" (no space
+  // yet) and Rhea isn't busy / no confirm is pending. Reset the highlight as
+  // the filter changes so it never points past the list.
+  const menu = (!busy && !confirm) ? matchCommands(input) : [];
+  useEffect(() => { setMenuSel(0); }, [input]);
 
   // Track the terminal height so the layout can fill the viewport and pin the
   // input to the bottom (Claude-Code style). Re-render on resize.
@@ -302,6 +336,19 @@ export function App({ model, cwd }) {
         setConfirm(null);
       }
       return;
+    }
+    // slash-command menu navigation: ↑/↓ move the highlight, Tab completes the
+    // selected command into the prompt. (ink-text-input ignores up/down/tab on a
+    // single line, so these don't fight the cursor.)
+    if (menu.length) {
+      if (key.downArrow) { setMenuSel((s) => (s + 1) % menu.length); return; }
+      if (key.upArrow) { setMenuSel((s) => (s - 1 + menu.length) % menu.length); return; }
+      if (key.tab && !key.shift) {
+        const c = menu[Math.min(menuSel, menu.length - 1)];
+        setInput(`/${c.name} `);
+        setMenuSel(0);
+        return;
+      }
     }
     // shift+tab cycles the permission mode (normal → auto-edits → plan → bypass).
     if (key.tab && key.shift) {
@@ -392,7 +439,17 @@ export function App({ model, cwd }) {
       return;
     }
     setInput('');
-    if (msg.startsWith('/')) { handleSlash(msg); return; }
+    if (msg.startsWith('/')) {
+      // If the autocomplete menu is open, ⏎ runs the HIGHLIGHTED command
+      // (so "/re" ⏎ runs /resume, not an unknown-command error).
+      if (menu.length) {
+        const c = menu[Math.min(menuSel, menu.length - 1)];
+        handleSlash(msg.slice(1) === c.name ? msg : `/${c.name}`);
+      } else {
+        handleSlash(msg);
+      }
+      return;
+    }
     setPlanPending(false);
     runTask(msg, mode === 'plan');
   };
@@ -430,6 +487,8 @@ export function App({ model, cwd }) {
             <//>
           <//>
         ` : null}
+
+        ${menu.length ? html`<${CommandMenu} matches=${menu} sel=${menuSel} />` : null}
 
         <${Box} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
           <${Text} color=${AMBER}>› </>

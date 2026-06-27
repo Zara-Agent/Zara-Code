@@ -213,6 +213,18 @@ export const COMMANDS = [
   },
 ];
 
+// Commands matching the current input, for the autocomplete menu. A bare "/"
+// lists everything; "/re" filters by name/alias prefix; once a space is typed
+// the command is chosen, so the menu closes.
+export function matchCommands(input) {
+  if (typeof input !== 'string' || !input.startsWith('/')) return [];
+  const rest = input.slice(1);
+  if (rest.includes(' ')) return [];
+  const q = rest.toLowerCase();
+  return COMMANDS.filter((c) =>
+    c.name.startsWith(q) || (c.aliases || []).some((a) => a.startsWith(q)));
+}
+
 export function dispatch(input, ctx) {
   const parts = input.slice(1).trim().split(/\s+/);
   const name = (parts[0] || '').toLowerCase();

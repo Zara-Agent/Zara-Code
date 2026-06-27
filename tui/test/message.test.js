@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { render } from 'ink-testing-library';
-import { Message } from '../src/app.js';
+import { Message, CommandMenu } from '../src/app.js';
 
 test('a rhea reply persists the action steps it took', () => {
   const m = {
@@ -40,4 +40,20 @@ test('a rhea reply renders each edit with a diff and ±counts', () => {
   assert.match(out, /\+2/);             // added count
   assert.match(out, /-1/);              // removed count
   assert.match(out, /x = 2/);           // a diff line
+});
+
+test('CommandMenu lists matches and highlights the selection', () => {
+  const matches = [
+    { name: 'resume', help: 'reload the previous conversation' },
+    { name: 'retry', help: 're-run your last task' },
+  ];
+  const out = render(React.createElement(CommandMenu, { matches, sel: 1 })).lastFrame();
+  assert.match(out, /\/resume/);
+  assert.match(out, /\/retry/);
+  assert.match(out, /reload the previous/);
+});
+
+test('CommandMenu renders nothing when there are no matches', () => {
+  const out = render(React.createElement(CommandMenu, { matches: [], sel: 0 })).lastFrame();
+  assert.equal(out.trim(), '');
 });
