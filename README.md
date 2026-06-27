@@ -1,6 +1,6 @@
 # zara-code
 
-A local-first, Claude-Code-like coding agent. A **JS/Ink TUI** drives a **Python
+A local-first,coding agent. A **JS/Ink TUI** drives a **Python
 engine** that reuses the **shared Zara core** (the `gateway` agent loop + the
 `agents` team, including **Rhea** the coder) over **stdio JSON-RPC** — running on
 a local Ollama model, one at a time.
