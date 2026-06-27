@@ -118,3 +118,22 @@ test('/copy with no last reply says nothing to copy', () => {
   dispatch('/copy', ctx);
   assert.match(added.map((a) => a[1]).join(' '), /nothing to copy/i);
 });
+
+test('/resume reloads the saved session into the transcript', async () => {
+  let setTo = null;
+  const { ctx, calls } = mkCtx({
+    ret: { resume: { ok: true, turns: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'yo' }] } },
+    ctx: { setMessages: (m) => { setTo = m; } },
+  });
+  await dispatch('/resume', ctx);
+  assert.ok(calls.find((c) => c[0] === 'resume'));
+  assert.ok(setTo && setTo.length >= 2);
+  assert.equal(setTo[0].text, 'hi');
+  assert.equal(setTo[1].role, 'rhea');          // assistant → rhea in the transcript
+});
+
+test('/resume with no saved session says so', async () => {
+  const { ctx, added } = mkCtx({ ret: { resume: { ok: false, turns: [], text: 'no saved session for this project' } } });
+  await dispatch('/resume', ctx);
+  assert.match(added.map((a) => a[1]).join(' '), /no saved session/);
+});

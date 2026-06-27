@@ -113,6 +113,10 @@ class Engine:
         self.allow_cmds: set[str] = set()
         self._perms_path = os.path.join(
             os.path.expanduser("~/.zara-code"), "permissions.json")
+        # Per-project saved conversations (TUI /resume). One file per project,
+        # keyed by a hash of the cwd; written each turn, reloaded on /resume.
+        self._sessions_dir = os.path.join(
+            os.path.expanduser("~/.zara-code"), "sessions")
         # Multi-turn memory: a clean (role, text) transcript of prior turns,
         # rehydrated into Rhea each turn so she remembers the conversation
         # ("search the codebase" → "now improve it"). Internal verify/nudge
@@ -330,12 +334,41 @@ class Engine:
             self.history.append(("assistant", text))
         if len(self.history) > self._history_cap:
             self.history = self.history[-self._history_cap:]
+        self._save_session()        # persist so /resume can restore it
         return {"text": text, "status": status, "edited": files}
 
     def reset(self, params: dict) -> dict:
         """Clear the conversation memory (TUI /clear). Rhea starts fresh."""
         self.history = []
         return {"ok": True}
+
+    # ── session persistence (TUI /resume) ──────────────────────────────────────
+    def _session_path(self) -> str:
+        import hashlib
+        h = hashlib.sha1(self._project_key().encode("utf-8")).hexdigest()[:16]
+        return os.path.join(self._sessions_dir, f"{h}.json")
+
+    def _save_session(self) -> None:
+        """Persist this project's conversation so /resume can restore it later.
+        Best-effort — a failed write just means /resume finds nothing."""
+        try:
+            os.makedirs(self._sessions_dir, exist_ok=True)
+            with open(self._session_path(), "w", encoding="utf-8") as f:
+                json.dump({"cwd": self.cwd, "history": self.history}, f)
+        except OSError:
+            pass
+
+    def chat_resume(self, params: dict) -> dict:
+        """Reload the saved conversation for this project (TUI /resume)."""
+        try:
+            with open(self._session_path(), encoding="utf-8") as f:
+                data = json.load(f)
+        except (FileNotFoundError, ValueError, OSError):
+            return {"ok": False, "turns": [], "text": "no saved session for this project"}
+        hist = [(str(r), str(t)) for r, t in (data.get("history") or []) if t]
+        self.history = hist[-self._history_cap:]
+        return {"ok": True,
+                "turns": [{"role": r, "text": t} for r, t in self.history]}
 
     # ── git RPCs (TUI /diff, /commit, /log) ────────────────────────────────────
     def _is_git_repo(self) -> bool:
@@ -529,6 +562,8 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, engine.confirm_respond(params))
         elif method == "chat.reset":
             _result(req_id, engine.reset(params))
+        elif method == "chat.resume":
+            _result(req_id, engine.chat_resume(params))
         elif method == "git.diff":
             _result(req_id, engine.git_diff(params))
         elif method == "git.commit":

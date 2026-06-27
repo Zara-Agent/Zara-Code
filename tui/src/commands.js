@@ -72,6 +72,19 @@ export const COMMANDS = [
     name: 'quit', aliases: ['exit', 'q'], help: 'exit zara-code',
     run: (ctx) => { ctx.engine?.shutdown(); ctx.exit(); },
   },
+  {
+    name: 'resume', help: 'reload the previous conversation for this project',
+    run: (ctx) => ctx.engine.resume()
+      .then((r) => {
+        if (!r.ok) { ctx.add('sys', r.text || 'nothing to resume'); return; }
+        const msgs = (r.turns || []).map((t) => ({
+          role: t.role === 'assistant' ? 'rhea' : t.role, text: t.text,
+        }));
+        ctx.setMessages(msgs.concat([{ role: 'sys',
+          text: `resumed ${msgs.length} message(s) from your last session` }]));
+      })
+      .catch((e) => ctx.add('error', `resume failed: ${e.message}`)),
+  },
 
   // ── session / context ──
   {

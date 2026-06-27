@@ -93,6 +93,8 @@ export class Engine extends EventEmitter {
   confirmRespond(id, decision) { this._call('confirm.respond', { id, decision }).catch(() => {}); }
   // Clear Rhea's conversation memory (paired with the TUI /clear).
   reset() { return this._call('chat.reset', {}).catch(() => {}); }
+  // Reload this project's saved conversation (TUI /resume).
+  resume() { return this._call('chat.resume', {}); }
   // Persisted "always allow" command rules for this project.
   listPerms() { return this._call('permissions.list', {}); }
   clearPerms(program) { return this._call('permissions.clear', program ? { program } : {}); }
