@@ -3,7 +3,7 @@
 // Accent = bright white (ANSI whiteBright — renders consistently on any term).
 // Drives the Python engine (Rhea) over stdio JSON-RPC. Buildless via htm.
 import React, { useState, useEffect, useRef } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import TextInput from 'ink-text-input';
 import Spinner from 'ink-spinner';
 import os from 'node:os';
@@ -57,9 +57,38 @@ const diffStats = (preview) => {
 // narrow sidebar column.
 const tail2 = (p) => short(p).split('/').slice(-2).join('/');
 
-function Banner({ session, model, cwd }) {
+// ── full-screen viewport math ────────────────────────────────────────────────
+// In the alt-screen layout the message area is a FIXED-height region, so we
+// render only the tail that fits. Ink's overflow="hidden" doesn't produce a
+// clean contiguous tail (it samples rows), so we measure + slice ourselves.
+const wrapRows = (text, w) =>
+  String(text).split('\n')
+    .reduce((a, l) => a + Math.max(1, Math.ceil(l.length / Math.max(1, w))), 0);
+export function msgRows(m, w) {
+  if (m.role === 'rhea') {
+    let r = 2;                          // marginY (top + bottom)
+    r += wrapRows(m.text || '', w);     // ⏺ body (wrapped)
+    if (m.edited && m.edited.length) r += 1;
+    if (m.secs != null) r += 1;
+    return r;
+  }
+  return Math.max(1, wrapRows(m.text || '', w));   // user/sys/error: one wrapped line
+}
+// Pick the most-recent messages whose total height fits `avail` rows (kept in
+// chronological order). Always keeps at least the last message.
+export function tailToFit(msgs, avail, w) {
+  const out = []; let used = 0;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const h = msgRows(msgs[i], w);
+    if (used + h > avail && out.length) break;
+    out.unshift(msgs[i]); used += h;
+  }
+  return out;
+}
+
+export function Banner({ session, model, cwd }) {
   return html`
-    <${Box} flexDirection="column" marginBottom=${1}>
+    <${Box} flexDirection="column">
       <${Box}>
         <${Text} color=${AMBER} bold>● zara-code</>
         <${Text} color=${DIM}>  ·  Rhea, your local coding agent</>
@@ -98,8 +127,10 @@ export function Message({ m }) {
 
 // A pending-write confirmation panel (Claude-Code's "apply this edit?" gate).
 // Shows the target path + a colored unified diff and the y/a/n choices.
-export function ConfirmPanel({ c }) {
-  const lines = String(c.preview || '').split('\n').slice(0, 24);
+export function ConfirmPanel({ c, maxLines = 24 }) {
+  const all = String(c.preview || '').split('\n');
+  const lines = all.slice(0, maxLines);
+  const clipped = all.length - lines.length;
   const colorFor = (ln) => {
     if (ln.startsWith('+') && !ln.startsWith('+++')) return OK;
     if (ln.startsWith('-') && !ln.startsWith('---')) return ERR;
@@ -110,7 +141,8 @@ export function ConfirmPanel({ c }) {
     <${Box} flexDirection="column" marginY=${1} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
       <${Text} color=${AMBER} bold>✎ apply ${c.tool} → <${Text} color=${USER}>${short(c.path || '?')}</>?</>
       <${Box} flexDirection="column" marginY=${1}>
-        ${lines.map((ln, i) => html`<${Text} key=${i} color=${colorFor(ln)}>${ln || ' '}</>`)}
+        ${lines.map((ln, i) => html`<${Text} key=${i} color=${colorFor(ln)} wrap="truncate-end">${ln || ' '}</>`)}
+        ${clipped > 0 ? html`<${Text} color=${DIM}>… ${clipped} more diff lines</>` : null}
       <//>
       <${Text} color=${DIM}>[y] apply   [a] apply all   [n] skip   (esc skips)</>
     <//>
@@ -121,24 +153,24 @@ export function ConfirmPanel({ c }) {
 // the files Rhea has touched this session, each with +adds/-dels (parsed from
 // the confirm-diff when known). Pinned to the bottom-right live frame so it
 // stays visible while the message history scrolls above it.
-export function Sidebar({ files, stats }) {
-  const shown = files.slice(-12);
+export function Sidebar({ files, stats, height, maxItems = 12 }) {
+  const shown = files.slice(-maxItems);
   const hidden = files.length - shown.length;
   return html`
-    <${Box} flexDirection="column" width=${34} marginLeft=${2}
+    <${Box} flexDirection="column" width=${34} height=${height} marginLeft=${2}
       borderStyle="round" borderColor=${DIM} paddingX=${1}>
       <${Text} color=${AMBER} bold>Modified Files${files.length ? ` (${files.length})` : ''}</>
-      ${files.length === 0
-        ? html`<${Text} color=${DIM}>No modified files</>`
-        : shown.map((f, i) => {
-            const s = stats[f];
-            return html`
-              <${Box} key=${i} justifyContent="space-between">
-                <${Box} flexShrink=${1}><${Text} color=${BAR_FG} wrap="truncate-start">${tail2(f)}</><//>
-                ${s ? html`<${Text}> <${Text} color=${OK}>+${s.add}</> <${Text} color=${ERR}>-${s.del}</><//>` : null}
-              <//>`;
-          })}
+      ${files.length === 0 ? html`<${Text} color=${DIM}>No modified files</>` : null}
+      ${shown.map((f, i) => {
+        const s = stats[f];
+        return html`
+          <${Box} key=${i} justifyContent="space-between">
+            <${Box} flexShrink=${1}><${Text} color=${BAR_FG} wrap="truncate-start">${tail2(f)}</><//>
+            ${s ? html`<${Text}> <${Text} color=${OK}>+${s.add}</> <${Text} color=${ERR}>-${s.del}</><//>` : null}
+          <//>`;
+      })}
       ${hidden > 0 ? html`<${Text} color=${DIM}>… +${hidden} more</>` : null}
+      <${Box} flexGrow=${1} />
     <//>
   `;
 }
@@ -149,7 +181,7 @@ export function Sidebar({ files, stats }) {
 export function StatusBar({ session, model, cwd, edits, busy, elapsed }) {
   const modelName = session ? session.model : (model || 'starting…');
   return html`
-    <${Box} marginTop=${1} justifyContent="space-between">
+    <${Box} justifyContent="space-between">
       <${Box}>
         <${Text} backgroundColor=${BAR_BG} color=${BAR_FG} bold> /help </>
         <${Text} color=${DIM}> ${short(session ? session.cwd : cwd)} </>
@@ -178,6 +210,17 @@ export function App({ model, cwd }) {
   const [editStats, setEditStats] = useState({});  // path -> {add,del} (from confirm diffs)
   const engineRef = useRef(null);
   const startRef = useRef(0);
+
+  // Terminal size drives the fixed full-screen layout. Re-measure on resize.
+  const { stdout } = useStdout();
+  const [dims, setDims] = useState({
+    cols: (stdout && stdout.columns) || 80, rows: (stdout && stdout.rows) || 24 });
+  useEffect(() => {
+    if (!stdout) return;
+    const onResize = () => setDims({ cols: stdout.columns || 80, rows: stdout.rows || 24 });
+    stdout.on('resize', onResize);
+    return () => stdout.off('resize', onResize);
+  }, [stdout]);
 
   const add = (role, text, extra = {}) => setMessages((m) => [...m, { role, text, ...extra }]);
 
@@ -289,36 +332,56 @@ export function App({ model, cwd }) {
     } finally { setBusy(false); setStatus(''); setSteps([]); }
   };
 
+  // ── fixed full-screen layout ────────────────────────────────────────────────
+  // Fill the whole terminal: banner (top) · body row [ message viewport |
+  // full-height Modified-Files rail ] · input · status bar. Heights are fixed so
+  // nothing pushes the alt-screen into scrolling; the message area renders only
+  // the tail that fits (Ink won't reliably clip an overflowing viewport).
+  const BANNER_H = 2, INPUT_H = 3, STATUS_H = 1, SIDEBAR_W = 34;
+  const bodyH = Math.max(3, dims.rows - BANNER_H - INPUT_H - STATUS_H);
+  const leftW = Math.max(20, dims.cols - SIDEBAR_W - 5);   // sidebar + margins + padding
+  const liveH = busy ? Math.min(6, steps.length) + 1 : 0;
+  const tail = tailToFit(messages, Math.max(1, bodyH - liveH), leftW);
+
+  const liveRegion = html`
+    <${Box} flexDirection="column">
+      ${steps.slice(-6).map((s, i) => html`
+        <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
+      `)}
+      <${Box}>
+        <${Text} color=${AMBER}><${Spinner} type="star" /> </>
+        ${session ? html`
+          <${Text} color=${AMBER}>${verb}… </>
+          <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
+        ` : html`<${Text} color=${DIM}>${status}</>`}
+      <//>
+    <//>
+  `;
+
   return html`
-    <${Box} flexDirection="column" paddingX=${1}>
+    <${Box} flexDirection="column" width=${dims.cols} height=${dims.rows} paddingX=${1}>
       <${Banner} session=${session} model=${model} cwd=${cwd} />
 
-      ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
-
-      ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
-
-      <${Box} flexDirection="row" marginTop=${1} alignItems="flex-start">
-        <${Box} flexDirection="column" flexGrow=${1}>
-          ${busy ? html`
-            ${steps.slice(-6).map((s, i) => html`
-              <${Text} key=${i} color=${DIM}>  ⎿ ${s}</>
-            `)}
-            <${Box}>
-              <${Text} color=${AMBER}><${Spinner} type="star" /> </>
-              ${session ? html`
-                <${Text} color=${AMBER}>${verb}… </>
-                <${Text} color=${DIM}>(${elapsed}s · esc to interrupt)</>
-              ` : html`<${Text} color=${DIM}>${status}</>`}
-            <//>
-          ` : html`
-            <${Box} borderStyle="round" borderColor=${AMBER} paddingX=${1}>
-              <${Text} color=${AMBER}>› </>
-              <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-                placeholder="describe a coding task…" />
-            <//>
-          `}
+      <${Box} flexDirection="row" height=${bodyH}>
+        <${Box} flexDirection="column" flexGrow=${1} paddingRight=${1}>
+          <${Box} flexGrow=${1} />
+          ${confirm
+            ? html`<${ConfirmPanel} c=${confirm} maxLines=${Math.max(3, bodyH - 5)} />`
+            : html`<${Box} flexDirection="column">
+                ${tail.map((m, i) => html`<${Message} key=${messages.length - tail.length + i} m=${m} />`)}
+                ${busy ? liveRegion : null}
+              <//>`}
         <//>
-        <${Sidebar} files=${edited} stats=${editStats} />
+        <${Sidebar} files=${edited} stats=${editStats} height=${bodyH}
+          maxItems=${Math.max(1, bodyH - 3)} />
+      <//>
+
+      <${Box} height=${INPUT_H}>
+        <${Box} borderStyle="round" borderColor=${AMBER} paddingX=${1} flexGrow=${1}>
+          <${Text} color=${AMBER}>› </>
+          <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
+            placeholder="describe a coding task…" />
+        <//>
       <//>
 
       <${StatusBar} session=${session} model=${model} cwd=${cwd}
