@@ -54,20 +54,6 @@ const MODE_META = {
 };
 const nextMode = (m) => MODES[(MODES.indexOf(m) + 1) % MODES.length];
 
-// Count +/- lines in a unified diff (ignoring the ---/+++ file headers) so the
-// sidebar can show opencode-style per-file addition/removal counts.
-const diffStats = (preview) => {
-  let add = 0, del = 0;
-  for (const ln of String(preview || '').split('\n')) {
-    if (ln.startsWith('+') && !ln.startsWith('+++')) add++;
-    else if (ln.startsWith('-') && !ln.startsWith('---')) del++;
-  }
-  return { add, del };
-};
-// Show the last 2 path segments (dir/file) — enough to disambiguate, fits the
-// narrow sidebar column.
-const tail2 = (p) => short(p).split('/').slice(-2).join('/');
-
 export function Banner({ session, model, cwd }) {
   return html`
     <${Box} flexDirection="column">
@@ -139,44 +125,23 @@ export function ConfirmPanel({ c, maxLines = 24 }) {
   `;
 }
 
-// opencode-style "Modified Files" sidebar — a bordered right-hand column listing
-// the files Rhea has touched this session, each with +adds/-dels (parsed from
-// the confirm-diff when known). Pinned to the bottom-right live frame so it
-// stays visible while the message history scrolls above it.
-// Glyph + color for a todo by status (Claude-Code TodoWrite style).
+// Live task checklist (Claude-Code TodoWrite style). Renders inline in the
+// conversation column — not a sidebar — so it reads like Claude Code's todo block.
 const TODO_GLYPH = { completed: '✔', in_progress: '◐', pending: '○' };
 const todoColor = (s) => (s === 'completed' ? OK : s === 'in_progress' ? 'cyan' : DIM);
 
-export function Sidebar({ files, stats, height, maxItems = 12, todos = [] }) {
-  const shown = files.slice(-maxItems);
-  const hidden = files.length - shown.length;
+export function TodoList({ todos }) {
   const doneN = todos.filter((t) => t.status === 'completed').length;
   return html`
-    <${Box} flexDirection="column" width=${34} height=${height} marginLeft=${2}
-      borderStyle="round" borderColor=${DIM} paddingX=${1}>
-      ${todos.length ? html`
-        <${Box} flexDirection="column" marginBottom=${1}>
-          <${Text} color=${AMBER} bold>Tasks (${doneN}/${todos.length})</>
-          ${todos.slice(0, 10).map((t, i) => html`
-            <${Box} key=${i}>
-              <${Text} color=${todoColor(t.status)}>${TODO_GLYPH[t.status] || '○'} </>
-              <${Box} flexShrink=${1}><${Text} color=${t.status === 'completed' ? DIM : BAR_FG}
-                wrap="truncate-end" strikethrough=${t.status === 'completed'}>${t.content}</><//>
-            <//>
-          `)}
+    <${Box} flexDirection="column" marginY=${1}>
+      <${Text} color=${AMBER} bold>Tasks (${doneN}/${todos.length})</>
+      ${todos.map((t, i) => html`
+        <${Box} key=${i}>
+          <${Text} color=${todoColor(t.status)}>  ${TODO_GLYPH[t.status] || '○'} </>
+          <${Box} flexGrow=${1}><${Text} color=${t.status === 'completed' ? DIM : BAR_FG}
+            strikethrough=${t.status === 'completed'}>${t.content}</><//>
         <//>
-      ` : null}
-      <${Text} color=${AMBER} bold>Modified Files${files.length ? ` (${files.length})` : ''}</>
-      ${files.length === 0 ? html`<${Text} color=${DIM}>No modified files</>` : null}
-      ${shown.map((f, i) => {
-        const s = stats[f];
-        return html`
-          <${Box} key=${i} justifyContent="space-between">
-            <${Box} flexShrink=${1}><${Text} color=${BAR_FG} wrap="truncate-start">${tail2(f)}</><//>
-            ${s ? html`<${Text}> <${Text} color=${OK}>+${s.add}</> <${Text} color=${ERR}>-${s.del}</><//>` : null}
-          <//>`;
-      })}
-      ${hidden > 0 ? html`<${Text} color=${DIM}>… +${hidden} more</>` : null}
+      `)}
     <//>
   `;
 }
@@ -215,7 +180,6 @@ export function App({ model, cwd }) {
   const [verb, setVerb] = useState(WORKING_VERBS[0]);
   const [confirm, setConfirm] = useState(null);   // pending write awaiting y/n/a
   const [edited, setEdited] = useState([]);        // cumulative files touched (session)
-  const [editStats, setEditStats] = useState({});  // path -> {add,del} (from confirm diffs)
   const [mode, setMode] = useState('normal');      // permission mode (shift+tab)
   const [planPending, setPlanPending] = useState(false);  // a plan awaiting approval
   const [todos, setTodos] = useState([]);          // live task checklist (TodoWrite)
@@ -257,13 +221,9 @@ export function App({ model, cwd }) {
         const verb = decision === 'no' ? (isCmd ? 'denied' : 'skipped')
           : decision === 'always' ? (isCmd ? 'always-allow (saved)' : 'apply-all') : (isCmd ? 'ran' : 'applied');
         add('sys', `${verb} → ${noun}`);
-        if (decision !== 'no' && !isCmd && confirm.path) {   // record the diff in the sidebar
-          const p = confirm.path, d = diffStats(confirm.preview);
+        if (decision !== 'no' && !isCmd && confirm.path) {   // count it for the status bar
+          const p = confirm.path;
           setEdited((e) => (e.includes(p) ? e : [...e, p]));
-          setEditStats((m) => {
-            const s = m[p] || { add: 0, del: 0 };
-            return { ...m, [p]: { add: s.add + d.add, del: s.del + d.del } };
-          });
         }
         setConfirm(null);
       }
@@ -306,7 +266,7 @@ export function App({ model, cwd }) {
   const handleSlash = (cmd) => {
     const [name, ...rest] = cmd.slice(1).split(' ');
     if (name === 'quit' || name === 'exit' || name === 'q') { engineRef.current?.shutdown(); exit(); return true; }
-    if (name === 'clear') { setMessages([]); setEdited([]); setEditStats({}); setTodos([]); engineRef.current?.reset(); add('sys', 'cleared — Rhea forgot the conversation'); return true; }
+    if (name === 'clear') { setMessages([]); setEdited([]); setTodos([]); engineRef.current?.reset(); add('sys', 'cleared — Rhea forgot the conversation'); return true; }
     if (name === 'model') {
       const tag = rest.join(' ').trim();
       if (!tag) { add('sys', `model: ${session ? session.model : '?'}  ·  usage: /model <tag> (e.g. kimi-k2.5:cloud, qwen2.5-coder:latest)`); return true; }
@@ -382,16 +342,20 @@ export function App({ model, cwd }) {
     runTask(msg, mode === 'plan');
   };
 
-  // ── scrolling layout (normal terminal, no alt-screen) ───────────────────────
-  // Banner · message history · (confirm | live steps) · input+sidebar row ·
-  // status bar. Plain Ink scrolling — reliable on every terminal (the
-  // alt-screen full-screen variant bled prior scrollback through the gaps).
+  // ── single-column layout (Claude-Code style) ────────────────────────────────
+  // One tight column that flows top-down: banner · message history · live task
+  // checklist · (confirm | working spinner) · full-width input · status line.
+  // No floating sidebar — modified-file info shows inline on each reply and the
+  // session edit count rides in the status bar. Plain Ink scrolling (no
+  // alt-screen — that ghosted prior scrollback through the layout gaps).
   const inputColor = (MODE_META[mode] || {}).color || AMBER;
   return html`
     <${Box} flexDirection="column" paddingX=${1}>
       <${Banner} session=${session} model=${model} cwd=${cwd} />
 
       ${messages.map((m, i) => html`<${Message} key=${i} m=${m} />`)}
+
+      ${todos.length ? html`<${TodoList} todos=${todos} />` : null}
 
       ${confirm ? html`<${ConfirmPanel} c=${confirm} />` : null}
 
@@ -408,17 +372,12 @@ export function App({ model, cwd }) {
         <//>
       ` : null}
 
-      <${Box} flexDirection="row" marginTop=${1} alignItems="flex-start">
-        <${Box} flexDirection="column" flexGrow=${1}>
-          <${Box} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
-            <${Text} color=${AMBER}>› </>
-            <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
-              placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
-                : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
-                : 'describe a coding task…'} />
-          <//>
-        <//>
-        <${Sidebar} files=${edited} stats=${editStats} todos=${todos} />
+      <${Box} marginTop=${1} borderStyle="round" borderColor=${inputColor} paddingX=${1}>
+        <${Text} color=${AMBER}>› </>
+        <${TextInput} value=${input} onChange=${setInput} onSubmit=${submit}
+          placeholder=${planPending ? '⏎ approve & execute the plan — or type a new task'
+            : mode === 'plan' ? 'plan mode — what should Rhea plan? (read-only)'
+            : 'describe a coding task…'} />
       <//>
 
       <${StatusBar} session=${session} model=${model} cwd=${cwd} mode=${mode}
