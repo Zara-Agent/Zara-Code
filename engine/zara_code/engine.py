@@ -241,12 +241,17 @@ class Engine:
         # stream.step notification so the TUI can show Rhea working in realtime.
         def _on_progress(step: str) -> None:
             _notify("stream.step", {"text": str(step)})
+        # Live task checklist: Rhea's update_todos tool pushes its list here;
+        # forward it to the TUI as a todos.update notification.
+        def _on_todos(todos) -> None:
+            _notify("todos.update", {"todos": todos})
         result = await self.rhea.run_task(
             message,
             context={"gateway": self.gateway, "on_progress": _on_progress,
                      "model": self.model, "confirm": self.confirm,
                      "history": list(self.history),
-                     "plan_mode": self.mode == "plan"},
+                     "plan_mode": self.mode == "plan",
+                     "on_todos": _on_todos},
             chat_id=0)
         text = (getattr(result, "output", None) or "").strip()
         files = list(getattr(result, "files", None) or [])

@@ -172,12 +172,29 @@ export function ConfirmPanel({ c, maxLines = 24 }) {
 // the files Rhea has touched this session, each with +adds/-dels (parsed from
 // the confirm-diff when known). Pinned to the bottom-right live frame so it
 // stays visible while the message history scrolls above it.
-export function Sidebar({ files, stats, height, maxItems = 12 }) {
+// Glyph + color for a todo by status (Claude-Code TodoWrite style).
+const TODO_GLYPH = { completed: '✔', in_progress: '◐', pending: '○' };
+const todoColor = (s) => (s === 'completed' ? OK : s === 'in_progress' ? 'cyan' : DIM);
+
+export function Sidebar({ files, stats, height, maxItems = 12, todos = [] }) {
   const shown = files.slice(-maxItems);
   const hidden = files.length - shown.length;
+  const doneN = todos.filter((t) => t.status === 'completed').length;
   return html`
     <${Box} flexDirection="column" width=${34} height=${height} marginLeft=${2}
       borderStyle="round" borderColor=${DIM} paddingX=${1}>
+      ${todos.length ? html`
+        <${Box} flexDirection="column" marginBottom=${1}>
+          <${Text} color=${AMBER} bold>Tasks (${doneN}/${todos.length})</>
+          ${todos.slice(0, 10).map((t, i) => html`
+            <${Box} key=${i}>
+              <${Text} color=${todoColor(t.status)}>${TODO_GLYPH[t.status] || '○'} </>
+              <${Box} flexShrink=${1}><${Text} color=${t.status === 'completed' ? DIM : BAR_FG}
+                wrap="truncate-end" strikethrough=${t.status === 'completed'}>${t.content}</><//>
+            <//>
+          `)}
+        <//>
+      ` : null}
       <${Text} color=${AMBER} bold>Modified Files${files.length ? ` (${files.length})` : ''}</>
       ${files.length === 0 ? html`<${Text} color=${DIM}>No modified files</>` : null}
       ${shown.map((f, i) => {
@@ -231,6 +248,7 @@ export function App({ model, cwd }) {
   const [editStats, setEditStats] = useState({});  // path -> {add,del} (from confirm diffs)
   const [mode, setMode] = useState('normal');      // permission mode (shift+tab)
   const [planPending, setPlanPending] = useState(false);  // a plan awaiting approval
+  const [todos, setTodos] = useState([]);          // live task checklist (TodoWrite)
   const engineRef = useRef(null);
   const startRef = useRef(0);
 
@@ -255,6 +273,7 @@ export function App({ model, cwd }) {
       if (method === 'stream.step') setSteps((s) => [...s, params.text || '']);
       if (method === 'stream.error') add('error', params.message || 'error');
       if (method === 'confirm.request') setConfirm(params);   // {id,tool,path,preview}
+      if (method === 'todos.update') setTodos(params.todos || []);   // live checklist
     });
     engine.start()
       .then((res) => { setSession(res); setBusy(false); setStatus('');
@@ -328,7 +347,7 @@ export function App({ model, cwd }) {
   const handleSlash = (cmd) => {
     const [name, ...rest] = cmd.slice(1).split(' ');
     if (name === 'quit' || name === 'exit' || name === 'q') { engineRef.current?.shutdown(); exit(); return true; }
-    if (name === 'clear') { setMessages([]); setEdited([]); setEditStats({}); engineRef.current?.reset(); add('sys', 'cleared — Rhea forgot the conversation'); return true; }
+    if (name === 'clear') { setMessages([]); setEdited([]); setEditStats({}); setTodos([]); engineRef.current?.reset(); add('sys', 'cleared — Rhea forgot the conversation'); return true; }
     if (name === 'model') {
       const tag = rest.join(' ').trim();
       if (!tag) { add('sys', `model: ${session ? session.model : '?'}  ·  usage: /model <tag> (e.g. kimi-k2.5:cloud, qwen2.5-coder:latest)`); return true; }
@@ -353,6 +372,7 @@ export function App({ model, cwd }) {
   const runTask = async (msg, planMode) => {
     add('user', msg);
     setSteps([]);
+    setTodos([]);          // fresh checklist per task; the turn repopulates it
     setBusy(true);
     setStatus('thinking…');
     try {
@@ -429,7 +449,7 @@ export function App({ model, cwd }) {
                 ${busy ? liveRegion : null}
               <//>`}
         <//>
-        <${Sidebar} files=${edited} stats=${editStats} height=${bodyH}
+        <${Sidebar} files=${edited} stats=${editStats} todos=${todos} height=${bodyH}
           maxItems=${Math.max(1, bodyH - 3)} />
       <//>
 
