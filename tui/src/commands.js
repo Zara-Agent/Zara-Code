@@ -138,6 +138,58 @@ export const COMMANDS = [
       .then((r) => { ctx.add('sys', 'tools:'); (r.tools || []).forEach((t) => ctx.add('sys', `  ${t.name}${t.desc ? ' — ' + t.desc : ''}`)); })
       .catch((e) => ctx.add('error', `tools failed: ${e.message}`)),
   },
+  {
+    name: 'models', help: 'list installed Ollama models (active marked ●)',
+    run: (ctx) => ctx.engine.listModels()
+      .then((r) => {
+        const models = r.models || [];
+        if (!models.length) { ctx.add('sys', 'no models found (is Ollama running?)'); return; }
+        ctx.add('sys', 'models:');
+        models.forEach((m) => ctx.add('sys', `  ${m.name === r.active ? '●' : ' '} ${m.name}`));
+        ctx.add('sys', '/model <tag> to switch');
+      })
+      .catch((e) => ctx.add('error', `models failed: ${e.message}`)),
+  },
+  {
+    name: 'memory', aliases: ['mem'], help: 'show this project’s CLAUDE.md',
+    run: (ctx) => ctx.engine.memory()
+      .then((r) => {
+        if (!r.exists) { ctx.add('sys', `no CLAUDE.md yet — would live at ${short(r.path)} (/init writes one)`); return; }
+        ctx.add('sys', `memory · ${short(r.path)}`);
+        ctx.add('sys', r.text);
+      })
+      .catch((e) => ctx.add('error', `memory failed: ${e.message}`)),
+  },
+  {
+    name: 'todos', aliases: ['tasks'], help: 'show Rhea’s current checklist',
+    run: (ctx) => {
+      const todos = ctx.todos || [];
+      if (!todos.length) { ctx.add('sys', 'no active tasks'); return; }
+      const mark = { completed: '✔', in_progress: '▶' };
+      const doneN = todos.filter((t) => t.status === 'completed').length;
+      ctx.add('sys', `tasks (${doneN}/${todos.length}):`);
+      todos.forEach((t) => ctx.add('sys', `  ${mark[t.status] || '○'} ${t.text || t.content || ''}`));
+    },
+  },
+  {
+    name: 'config', aliases: ['cfg'], help: 'model · mode · cwd · always-allow rules',
+    run: (ctx) => {
+      ctx.add('sys', `model:  ${ctx.session?.model || '?'}`);
+      ctx.add('sys', `mode:   ${ctx.mode}`);
+      ctx.add('sys', `cwd:    ${short(ctx.session?.cwd)}`);
+      return ctx.engine.listPerms()
+        .then((r) => ctx.add('sys', `allow:  ${(r.allow_cmds || []).join(', ') || '(none)'}`))
+        .catch(() => ctx.add('sys', 'allow:  (unavailable)'));
+    },
+  },
+  {
+    name: 'run', aliases: ['sh', 'bash'], args: '<cmd>', help: 'run a shell command (gated like any edit)',
+    run: (ctx) => {
+      const cmd = ctx.args.join(' ').trim();
+      if (!cmd) { ctx.add('sys', 'usage: /run <command>'); return; }
+      ctx.runTask(`Run this shell command and show me its output verbatim: \`${cmd}\``, false);
+    },
+  },
 
   // ── git ──
   {
@@ -160,6 +212,21 @@ export const COMMANDS = [
     run: (ctx) => ctx.engine.gitLog()
       .then((r) => ctx.add('sys', r.text))
       .catch((e) => ctx.add('error', `log failed: ${e.message}`)),
+  },
+  {
+    name: 'push', help: 'push the current branch to origin',
+    run: (ctx) => ctx.engine.gitPush()
+      .then((r) => ctx.add(r.ok ? 'sys' : 'error', r.text))
+      .catch((e) => ctx.add('error', `push failed: ${e.message}`)),
+  },
+  {
+    name: 'pr', args: '[title]', help: 'open a pull request via gh',
+    run: (ctx) => {
+      const title = ctx.args.join(' ').trim();
+      return ctx.engine.openPr(title)
+        .then((r) => ctx.add(r.ok ? 'sys' : 'error', r.ok ? `PR opened — ${r.url || r.text}` : r.text))
+        .catch((e) => ctx.add('error', `pr failed: ${e.message}`));
+    },
   },
   {
     name: 'undo', help: 'revert Rhea’s last file edit',

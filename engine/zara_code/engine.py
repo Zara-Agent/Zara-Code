@@ -417,6 +417,67 @@ class Engine:
                              capture_output=True, text=True).stdout
         return {"repo": True, "text": out.rstrip() or "(no commits yet)"}
 
+    def git_push(self, params: dict) -> dict:
+        """Push the current branch, setting upstream on first push (TUI /push)."""
+        if not self._is_git_repo():
+            return {"ok": False, "text": "(not a git repository)"}
+        branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                                cwd=self.cwd, capture_output=True, text=True).stdout.strip()
+        # -u origin HEAD works whether or not an upstream is set yet.
+        p = subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=self.cwd,
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            return {"ok": False, "text": (p.stderr or p.stdout).strip()
+                    or "git push failed"}
+        return {"ok": True, "text": f"pushed {branch} → origin\n"
+                + (p.stderr or p.stdout).strip()}
+
+    def open_pr(self, params: dict) -> dict:
+        """Open a PR for the current branch via the gh CLI (TUI /pr [title])."""
+        if not self._is_git_repo():
+            return {"ok": False, "text": "(not a git repository)"}
+        title = (params.get("title") or "").strip()
+        cmd = ["gh", "pr", "create", "--fill"]
+        if title:
+            cmd = ["gh", "pr", "create", "--title", title, "--body", ""]
+        try:
+            p = subprocess.run(cmd, cwd=self.cwd, capture_output=True, text=True)
+        except FileNotFoundError:
+            return {"ok": False, "text": "gh CLI not installed (https://cli.github.com)"}
+        if p.returncode != 0:
+            return {"ok": False, "text": (p.stderr or p.stdout).strip()
+                    or "gh pr create failed"}
+        url = (p.stdout or "").strip().splitlines()[-1] if p.stdout.strip() else ""
+        return {"ok": True, "url": url, "text": url or "PR opened"}
+
+    def list_models(self, params: dict) -> dict:
+        """Installed Ollama models + the active one (TUI /models). Never raises:
+        if Ollama is unreachable the list is just empty."""
+        models: list[dict] = []
+        try:
+            import requests
+            from core.config import OLLAMA_URL
+            r = requests.get(f"{OLLAMA_URL.rstrip('/')}/api/tags", timeout=5)
+            if r.status_code == 200:
+                models = [{"name": m.get("name", "")}
+                          for m in (r.json().get("models") or [])]
+        except Exception:  # noqa: BLE001
+            models = []
+        return {"models": models, "active": self.model}
+
+    def memory(self, params: dict) -> dict:
+        """The project's CLAUDE.md — content + path (TUI /memory). When absent,
+        report the path it would live at so the TUI can offer to create it."""
+        from pathlib import Path
+        path = Path(self.cwd) / "CLAUDE.md"
+        if path.exists():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                return {"exists": True, "path": str(path), "text": f"(unreadable: {e})"}
+            return {"exists": True, "path": str(path), "text": text}
+        return {"exists": False, "path": str(path), "text": ""}
+
     # ── edit undo/redo (TUI /undo, /redo) ──────────────────────────────────────
     def _mutation_log(self):
         """The same append-only mutation log the gateway's edit tools write to.
@@ -619,6 +680,14 @@ async def _dispatch(engine: Engine, msg: dict) -> None:
             _result(req_id, engine.git_commit(params))
         elif method == "git.log":
             _result(req_id, engine.git_log(params))
+        elif method == "git.push":
+            _result(req_id, engine.git_push(params))
+        elif method == "git.pr":
+            _result(req_id, engine.open_pr(params))
+        elif method == "session.models":
+            _result(req_id, engine.list_models(params))
+        elif method == "chat.memory":
+            _result(req_id, engine.memory(params))
         elif method == "edit.undo":
             _result(req_id, engine.edit_undo(params))
         elif method == "edit.redo":

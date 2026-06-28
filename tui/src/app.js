@@ -388,7 +388,7 @@ export function App({ model, cwd }) {
   // adapter: hand the registry a ctx bag of the engine + state setters it needs.
   const handleSlash = (cmd) => dispatch(cmd, {
     engine: engineRef.current,
-    session, mode, edited, messages,
+    session, mode, edited, messages, todos,
     lastTask: lastTaskRef.current,
     lastReply: lastReplyRef.current,
     add, setMessages, setEdited, setTodos, setSession, setMode,

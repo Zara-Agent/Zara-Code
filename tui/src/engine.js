@@ -107,6 +107,10 @@ export class Engine extends EventEmitter {
   compact() { return this._call('chat.compact', {}); }
   context() { return this._call('chat.context', {}); }
   tools() { return this._call('session.tools', {}); }
+  gitPush() { return this._call('git.push', {}); }
+  openPr(title) { return this._call('git.pr', { title }); }
+  listModels() { return this._call('session.models', {}); }
+  memory() { return this._call('chat.memory', {}); }
   async shutdown() {
     try { await this._call('shutdown', {}); } catch { /* ignore */ }
     try { this.proc.kill(); } catch { /* ignore */ }

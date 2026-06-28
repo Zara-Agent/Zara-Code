@@ -22,6 +22,8 @@ function mkCtx(over = {}) {
       messages: [{ role: 'user', text: 'hi' }, { role: 'rhea', text: 'yo' }],
       lastTask: 'add a test',
       lastReply: 'done',
+      todos: [{ text: 'wire the parser', status: 'completed' },
+              { text: 'add a test', status: 'in_progress' }],
       add: (role, text) => added.push([role, text]),
       setMessages: () => {}, setEdited: () => {}, setTodos: () => {},
       setMode: (m) => { added.push(['_mode', m]); },
@@ -136,6 +138,78 @@ test('/resume with no saved session says so', async () => {
   const { ctx, added } = mkCtx({ ret: { resume: { ok: false, turns: [], text: 'no saved session for this project' } } });
   await dispatch('/resume', ctx);
   assert.match(added.map((a) => a[1]).join(' '), /no saved session/);
+});
+
+// ── new Claude-Code-style commands ────────────────────────────────────────────
+test('/models lists installed models and marks the active one', async () => {
+  const { ctx, calls, added } = mkCtx({
+    ret: { listModels: { active: 'qwen2.5-coder:latest',
+                         models: [{ name: 'qwen2.5-coder:latest' }, { name: 'prism-coder:2b' }] } } });
+  await dispatch('/models', ctx);
+  assert.ok(calls.find((c) => c[0] === 'listModels'));
+  const text = added.map((a) => a[1]).join('\n');
+  assert.match(text, /prism-coder:2b/);
+  assert.match(text, /qwen2\.5-coder/);
+});
+
+test('/push pushes the current branch via the engine', async () => {
+  const { ctx, calls, added } = mkCtx({ ret: { gitPush: { ok: true, text: 'pushed feature → origin' } } });
+  await dispatch('/push', ctx);
+  assert.ok(calls.find((c) => c[0] === 'gitPush'));
+  assert.match(added.map((a) => a[1]).join('\n'), /pushed/);
+});
+
+test('/pr forwards the title to engine.openPr', async () => {
+  const { ctx, calls } = mkCtx({ ret: { openPr: { ok: true, url: 'https://github.com/x/y/pull/1' } } });
+  await dispatch('/pr add a feature', ctx);
+  const call = calls.find((c) => c[0] === 'openPr');
+  assert.ok(call);
+  assert.equal(call[1], 'add a feature');   // plain title string
+});
+
+test('/memory shows the project CLAUDE.md', async () => {
+  const { ctx, calls, added } = mkCtx({
+    ret: { memory: { exists: true, path: '/home/x/proj/CLAUDE.md', text: 'use pytest' } } });
+  await dispatch('/memory', ctx);
+  assert.ok(calls.find((c) => c[0] === 'memory'));
+  assert.match(added.map((a) => a[1]).join('\n'), /use pytest/);
+});
+
+test('/todos prints the current checklist', () => {
+  const { ctx, added } = mkCtx();
+  dispatch('/todos', ctx);
+  const text = added.map((a) => a[1]).join('\n');
+  assert.match(text, /wire the parser/);
+  assert.match(text, /add a test/);
+});
+
+test('/todos with no checklist says so', () => {
+  const { ctx, added } = mkCtx({ ctx: { todos: [] } });
+  dispatch('/todos', ctx);
+  assert.match(added.map((a) => a[1]).join(' '), /no (active )?tasks|nothing/i);
+});
+
+test('/config shows model, mode and cwd in one view', async () => {
+  const { ctx, added } = mkCtx({ ret: { listPerms: { allow_cmds: ['git', 'ls'] } } });
+  await dispatch('/config', ctx);
+  const text = added.map((a) => a[1]).join('\n');
+  assert.match(text, /qwen2\.5-coder/);
+  assert.match(text, /normal/);
+  assert.match(text, /proj/);
+});
+
+test('/run sends a shell command through Rhea’s gated task path', () => {
+  const { ctx, calls } = mkCtx();
+  dispatch('/run ls -la', ctx);
+  const call = calls.find((c) => c[0] === 'runTask');
+  assert.ok(call);
+  assert.match(call[1], /ls -la/);
+});
+
+test('/run with no command says usage', () => {
+  const { ctx, added } = mkCtx();
+  dispatch('/run', ctx);
+  assert.match(added.map((a) => a[1]).join(' '), /usage|command/i);
 });
 
 // ── slash-command autocomplete menu ───────────────────────────────────────────
