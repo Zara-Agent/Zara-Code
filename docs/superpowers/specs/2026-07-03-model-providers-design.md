@@ -64,22 +64,19 @@ Each adapter returns the core's `LLMCallable`
 - `anthropic_llm(api_key, base_url=api.anthropic.com) -> LLMCallable` —
   Messages API conversion:
   - system message → top-level `system` param
-  - tool specs `{"function": {name, description, parameters}}` →
-    `{name, description, input_schema}`
-  - assistant tool calls in history → `tool_use` content blocks;
-    tool-result messages (`role: tool`) → `user` message with
-    `tool_result` blocks
-  - response `tool_use` blocks → Ollama-shaped `tool_calls_raw`;
-    text blocks concatenated → `content`; `usage.input/output_tokens`
+  - text blocks concatenated → `content`; `usage.input/output_tokens`
     → prompt/completion tokens. `max_tokens` required — default 8192.
+  - no sampling params (Opus 4.7+ rejects `temperature`), and never an
+    assistant prefill (guard first/last message roles).
 - `resolve_llm(model_id, registry) -> (LLMCallable, bare_model)` —
   splits the prefix, looks up the provider, builds the adapter.
   Unknown prefix or missing key → `ProviderError` with a
   human-readable message.
-- Tool mode: cloud adapters run with native tool calls (the loop's
-  native path already exists); Ollama keeps prompt-fence mode
-  (`OLLAMA_NATIVE_TOOLS=0`). The switchable wrapper decides per
-  current provider.
+- Tool mode (amended during planning): the core normalizes ALL tool
+  calling to its prompt-fence path and emits tool results as
+  `role: "user"` messages, so cloud adapters are PURE CHAT adapters —
+  no tool-schema conversion, `tool_calls_raw` always empty. Native
+  tool use for cloud models is a possible later upgrade.
 
 ## Mid-session switching
 
